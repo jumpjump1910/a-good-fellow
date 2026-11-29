@@ -346,13 +346,17 @@ GOOD_FELLOW_STATE_DIR="$blocked_state" "$QUEUE" advance https://api.github.com/r
 blocked_order=$(GOOD_FELLOW_STATE_DIR="$blocked_state" "$QUEUE" order "$TEMP_ROOT/blocked-inventory")
 assert_eq "$(printf '%s\n' "$blocked_order" | head -1 | cut -f2)" 2
 assert_eq "$(printf '%s\n' "$blocked_order" | tail -1 | cut -f2)" 1
-set +e
-GOOD_FELLOW_STATE_DIR="$blocked_state" "$RECEIPTS" record pr https://api.github.com/repos/owner/repo 1 1 \
-  2026-08-19T00:00:00Z - blocked - "$proof" > "$TEMP_ROOT/blocked-receipt.out" 2> "$TEMP_ROOT/blocked-receipt.err"
-blocked_receipt_status=$?
-set -e
-assert_eq "$blocked_receipt_status" 64
-grep -F 'invalid covered outcome' "$TEMP_ROOT/blocked-receipt.err" >/dev/null || fail 'blocked receipt failed for wrong reason'
+for uncovered_outcome in blocked incomplete; do
+  set +e
+  GOOD_FELLOW_STATE_DIR="$blocked_state" "$RECEIPTS" record pr https://api.github.com/repos/owner/repo 1 1 \
+    2026-08-19T00:00:00Z - "$uncovered_outcome" - "$proof" \
+    > "$TEMP_ROOT/blocked-receipt.out" 2> "$TEMP_ROOT/blocked-receipt.err"
+  blocked_receipt_status=$?
+  set -e
+  assert_eq "$blocked_receipt_status" 64
+  grep -F 'invalid covered outcome' "$TEMP_ROOT/blocked-receipt.err" >/dev/null ||
+    fail "$uncovered_outcome receipt failed for wrong reason"
+done
 # Recovery restores serial ownership while retaining the same pending evidence.
 GOOD_FELLOW_STATE_DIR="$blocked_state" "$HANDOFF" save owner repo 1 \
   "$legacy_snapshot" reviewing "$blocked_payload"
