@@ -211,7 +211,7 @@ commit it examined, so the next sweep can tell "already reviewed, unchanged" fro
 "reviewed, but new commits have landed":
 
 ```
-<!-- good-fellow:v1 reviewed=<sha> base=<base-sha> state=<conversation-state-token> action=<comment-or-approve> verdict=<clean-concern-or-waiting> -->
+<!-- good-fellow:v1 reviewed=<sha> base=<base-sha> state=<conversation-state-token> action=<comment-or-approve> verdict=<clean-concern-waiting-or-incomplete> -->
 ```
 
 `base=` binds incremental review reuse to the PR base, `state=` attests the stable
@@ -220,6 +220,14 @@ commit-pinned comment from an approval. `verdict=` lets the mutation guard enfor
 clean-only predicates while still allowing a concrete concern. Older current-login
 markers without these attributes still identify our output, but a review skill must
 not treat them as proof that nothing changed.
+
+`verdict=incomplete action=comment` exposes a blocked or interrupted review. Here
+`reviewed=` identifies the attempted HEAD, not completed code coverage. Keep its
+handoff and unverified work; never use this marker to approve, clear notifications,
+or skip pending review. Reconcile an existing same-HEAD/base report of the same live
+reason before posting another. When GitHub cannot safely accept a report, retain
+local evidence and explicitly report the failed write and recovery action in the run
+log; no attempted review may silently disappear into a private handoff.
 
 The durable `state=` token excludes CI, `mergeable`, `mergeStateStatus`, and GitHub's
 synthetic `potentialMergeCommit`. Those values can change without a commit or

@@ -67,6 +67,11 @@ no CI gate rather than waiting forever.
 When a completed clean review is blocked only by CI or mergeability, the sweep leaves
 a visible HEAD-bound waiting review instead of hiding the result in local state; that
 marker prevents duplicate review while the same gate remains.
+Blocked or interrupted reviews leave a separate `incomplete` report naming the
+reason, remaining checks and recovery action while retaining their handoff. That
+report never counts as review coverage or approval, and repeated runs reconcile it
+instead of posting the same blocker again. If GitHub reporting fails, the run log
+must explicitly identify the failed report and the retained work.
 The full PR inventory uses a persistent fair queue and processes PRs one at a time.
 After each item, the next deep item starts only when the review-time floor still fits;
 otherwise the untouched tail stays queued rather than being bulk-skipped. Interrupted

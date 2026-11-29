@@ -666,7 +666,9 @@ validate_body() {
   base=$(snapshot_base "$snapshot")
   token=$(snapshot_token "$snapshot")
   BODY_VERDICT=''
-  for verdict in clean concern waiting; do
+  # Incomplete reports expose interrupted work without asserting code coverage.
+  # They use COMMENT and the same freshness guard; approval still requires clean.
+  for verdict in clean concern waiting incomplete; do
     marker="<!-- good-fellow:v1 reviewed=$head base=$base state=$token action=$action verdict=$verdict -->"
     count=$(grep -Fxc "$marker" "$body" || true)
     total=$((total + count))
@@ -682,7 +684,7 @@ validate_body() {
   if [ "$BODY_VERDICT" = clean ]; then
     case "$first_line" in LGTM*) ;; *) die 'clean review body must begin with LGTM' ;; esac
   else
-    case "$first_line" in LGTM*) die 'concern/waiting body must not begin with LGTM' ;; esac
+    case "$first_line" in LGTM*) die 'non-clean body must not begin with LGTM' ;; esac
   fi
 }
 

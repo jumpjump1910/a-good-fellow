@@ -209,6 +209,58 @@ grep -Fx fresh "$TEMP_ROOT/waiting.verify" >/dev/null || fail 'stable verify rej
   > "$TEMP_ROOT/waiting.submit"
 grep -F 'event=COMMENT' "$STUB_POST_LOG" >/dev/null || fail 'waiting comment was not submitted'
 
+# A missing runtime must be visible even with pending CI and unseen feedback,
+# without treating the diagnostic as approval or completed review coverage.
+incomplete_snapshot="$TEMP_ROOT/incomplete.snapshot"
+incomplete_body="$TEMP_ROOT/incomplete.body"
+for incomplete_mode in waiting unseen; do
+  export STUB_MODE=$incomplete_mode
+  printf '0\n' > "$STUB_COUNT_FILE"
+  : > "$STUB_POST_LOG"
+  "$GUARD" snapshot owner repo 1 > "$incomplete_snapshot"
+  make_marker_body "$incomplete_snapshot" comment incomplete "$incomplete_body" \
+    'Review incomplete: runtime unavailable; remaining App tests resume after recovery.'
+  "$GUARD" submit-comment owner repo 1 "$incomplete_snapshot" "$incomplete_body" \
+    > "$TEMP_ROOT/incomplete.submit"
+  grep -F 'event=COMMENT' "$STUB_POST_LOG" >/dev/null || fail 'incomplete report was silently dropped'
+done
+
+: > "$STUB_POST_LOG"
+make_marker_body "$incomplete_snapshot" approve incomplete "$incomplete_body" \
+  'Review incomplete: runtime unavailable.'
+set +e
+"$GUARD" submit-approve owner repo 1 "$incomplete_snapshot" "$incomplete_body" \
+  > "$TEMP_ROOT/incomplete-approve.out" 2> "$TEMP_ROOT/incomplete-approve.err"
+incomplete_approve_status=$?
+set -e
+assert_eq "$incomplete_approve_status" 64
+grep -F 'approval requires verdict=clean' "$TEMP_ROOT/incomplete-approve.err" >/dev/null ||
+  fail 'incomplete approval failed for the wrong reason'
+[ ! -s "$STUB_POST_LOG" ] || fail 'incomplete review was approved'
+
+make_marker_body "$incomplete_snapshot" comment incomplete "$incomplete_body" 'LGTM: review incomplete.'
+set +e
+"$GUARD" submit-comment owner repo 1 "$incomplete_snapshot" "$incomplete_body" \
+  > "$TEMP_ROOT/incomplete-clean.out" 2> "$TEMP_ROOT/incomplete-clean.err"
+incomplete_clean_status=$?
+set -e
+assert_eq "$incomplete_clean_status" 64
+[ ! -s "$STUB_POST_LOG" ] || fail 'incomplete report implied clean coverage'
+
+# Progress reports retain the same stale-state protection as final reviews.
+export STUB_MODE=drift
+printf '0\n' > "$STUB_COUNT_FILE"
+"$GUARD" snapshot owner repo 1 > "$incomplete_snapshot"
+make_marker_body "$incomplete_snapshot" comment incomplete "$incomplete_body" \
+  'Review incomplete: time exhausted; resume pending files next run.'
+set +e
+"$GUARD" submit-comment owner repo 1 "$incomplete_snapshot" "$incomplete_body" \
+  > "$TEMP_ROOT/incomplete-stale.out" 2> "$TEMP_ROOT/incomplete-stale.err"
+incomplete_stale_status=$?
+set -e
+assert_eq "$incomplete_stale_status" 3
+[ ! -s "$STUB_POST_LOG" ] || fail 'stale incomplete report was submitted'
+
 # Clean gates are evaluated from the fresh capture, not the stale baseline. This
 # baseline is CI=false and the submission capture is CI=true.
 export STUB_MODE=approval
