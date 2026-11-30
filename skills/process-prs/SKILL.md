@@ -424,6 +424,31 @@ other state changed. Inspect only the post-marker delta for genuinely new work.
 An `incomplete` marker suppresses only duplicate progress reports, never pending
 review work or approval gates (see §1).
 
+#### Respond to substantive follow-up before deduplicating findings
+
+When an author or contributor replies to one of our review points with a fix,
+evidence, a rationale, or a question, judge that reply against the current HEAD.
+Do this before returning an already-handled or waiting outcome, even when the HEAD
+has not changed or the original blocker remains. A reaction records that we saw
+the reply. It does not answer it.
+
+Include the response in the next guarded review using the outcome supported by the
+evidence. Link to each relevant reply, group replies about the same point, and say
+what was verified, which points are resolved or still open, and what would resolve
+the remaining points. A reply that adds tests but confirms an existing rollout
+blocker still needs a response that acknowledges the tests and states the remaining
+gate. Use `submit-comment` with `verdict=waiting` when an existing blocker prevents
+approval, or `verdict=incomplete` when the review itself remains unfinished.
+
+Track follow-up separately from duplicate findings. Suppress a response only when an
+authenticated, unedited, unminimized prior response already addressed that reply and
+its substantive evidence. Match the linked comment or explicit reference to its
+contents. An unchanged blocker, a seen reaction, and a generic later status summary
+do not establish that the reply was answered. An edit with new evidence requires
+reassessment. Pure acknowledgments and repeated evidence already answered need no
+new response. If posting fails, retain the unresolved follow-up and report its URL
+and the failure under §1.
+
 Markers written before stable-token rollout may match `LEGACY_STATE_TOKEN`. If a
 current-HEAD/base marker matches neither token, do not immediately rereview: first
 compare title/body edit times and the complete external review/comment/thread ledger
@@ -442,8 +467,8 @@ as exact-HEAD code coverage and route only the live approval/comment predicates;
 not reread the diff. New external feedback or a marker state mismatch invalidates
 that reuse for coverage purposes — but never post another waiting comment for the
 same still-live gate on the same HEAD/base: like concerns, a gate-waiting marker
-suppresses repeats of its own root cause, so conversation churn on a CI-stuck PR
-reviews only the delta and posts nothing when the delta needs no comment. A new
+suppresses repeats of its own root cause. Review only the conversation delta and
+respond to substantive follow-up as described above. Outside that follow-up, a new
 waiting comment is justified only by a new HEAD/base or a different named gate.
 
 Treat an authenticated-user current-HEAD `APPROVED` review with **no marker** as
