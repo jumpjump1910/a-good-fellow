@@ -23,11 +23,13 @@ FILTER='
 # of the run to GraphQL. Both emit the same META/ITEM stream and pass the same checks.
 RATE_LIMITED=75
 SEARCH_BACKEND=rest
-SEARCH_ERR=$(mktemp "${TMPDIR:-/tmp}/good-fellow-pr-inventory-err.XXXXXX")
-# A PR's author never changes, so each REST author lookup is cached for the whole
-# invocation. Searches run in command substitutions, so the cache lives in a file.
-AUTHOR_CACHE=$(mktemp "${TMPDIR:-/tmp}/good-fellow-pr-inventory-authors.XXXXXX")
-trap 'rm -f "$SEARCH_ERR" "$AUTHOR_CACHE"' EXIT
+INVENTORY_TMP=$(mktemp -d "${TMPDIR:-/tmp}/good-fellow-pr-inventory-tmp.XXXXXX")
+SEARCH_ERR="$INVENTORY_TMP/search.err"
+# A file, not a variable: rounds run in command substitutions, and the cache must
+# survive them so each bot author costs one REST lookup per run.
+AUTHOR_CACHE="$INVENTORY_TMP/authors.tsv"
+: > "$AUTHOR_CACHE"
+trap 'rm -f "$SEARCH_ERR" "$AUTHOR_CACHE"; rmdir "$INVENTORY_TMP"' EXIT
 
 GRAPHQL_QUERY='query($q: String!, $endCursor: String) {
   search(query: $q, type: ISSUE, first: 100, after: $endCursor) {
@@ -37,11 +39,14 @@ GRAPHQL_QUERY='query($q: String!, $endCursor: String) {
   }
 }'
 # GraphQL names bots and deleted users differently from REST (copilot-swe-agent vs
-# Copilot, null vs ghost); "-" marks those for a REST lookup so rows stay identical.
+# Copilot, null vs ghost), so those authors are marked with a leading "-" and their
+# GraphQL identity (empty for a deleted user) for a REST lookup that keeps rows identical.
 GRAPHQL_FILTER='
 (["META",(.data.search.issueCount|tostring),"false",(.data.search.nodes|length|tostring)] | @tsv),
 (.data.search.nodes[] | ["ITEM","https://api.github.com/repos/"+.repository.nameWithOwner,(.number|tostring),
-  (if .author.__typename == "User" then .author.login else "-" end),.url,(.isDraft|tostring)] | @tsv)'
+  (if .author.__typename == "User" then .author.login
+   elif .author == null then "-" else "-"+.author.__typename+":"+.author.login end),
+  .url,(.isDraft|tostring)] | @tsv)'
 
 rest_search() {
   gh api -X GET search/issues -f q="$1" -f per_page=100 \
@@ -54,21 +59,28 @@ rest_search() {
 }
 
 graphql_search() {
-  local payload line kind a b c d e
+  local payload line kind a b c d e key
   payload=$(gh api graphql --paginate -f q="$1" -f query="$GRAPHQL_QUERY" \
     --jq "$GRAPHQL_FILTER") || return $?
   while IFS= read -r line; do
     IFS=$'\t' read -r kind a b c d e <<EOF
 $line
 EOF
-    if [ "$kind" = ITEM ] && [ "$c" = - ]; then
-      c=$(awk -F '\t' -v repo="$a" -v number="$b" \
-        '$1 == repo && $2 == number { print $3; exit }' "$AUTHOR_CACHE")
-      if [ -z "$c" ]; then
-        c=$(gh api "repos/${a#https://api.github.com/repos/}/pulls/$b" --jq '.user.login') || return $?
-        printf '%s\t%s\t%s\n' "$a" "$b" "$c" >> "$AUTHOR_CACHE"
+    if [ "$kind" = ITEM ]; then
+      case "$c" in
+        -) key="pr:$a/$b" ;;
+        -*) key=${c#-} ;;
+        *) key='' ;;
+      esac
+      if [ -n "$key" ]; then
+        c=$(awk -F '\t' -v key="$key" '$1 == key { print $2; exit }' "$AUTHOR_CACHE")
+        if [ -z "$c" ]; then
+          c=$(gh api "repos/${a#https://api.github.com/repos/}/pulls/$b" --jq '.user.login') || return $?
+          [ -n "$c" ] || { printf 'pr-inventory: empty REST author login\n' >&2; return 1; }
+          printf '%s\t%s\n' "$key" "$c" >> "$AUTHOR_CACHE"
+        fi
+        line="$kind"$'\t'"$a"$'\t'"$b"$'\t'"$c"$'\t'"$d"$'\t'"$e"
       fi
-      line="$kind"$'\t'"$a"$'\t'"$b"$'\t'"$c"$'\t'"$d"$'\t'"$e"
     fi
     printf '%s\n' "$line"
   done <<EOF

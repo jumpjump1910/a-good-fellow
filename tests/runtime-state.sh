@@ -712,8 +712,9 @@ assert_eq "$(cat "$maintenance_state/maintenance-source-updated")" "$expected_so
 grep -F "source_updated=$expected_source_head" "$TEMP_ROOT/maintenance-source.out" >/dev/null ||
   fail 'maintenance did not report the source fast-forward'
 
-# A rate-limited REST search switches the rest of the run to GraphQL search, and a bot
-# author resolves to its REST login so rows match what handoffs and REST emit.
+# A rate-limited REST search switches the rest of the run to GraphQL search, and bot
+# and deleted authors resolve to their REST login so rows match what handoffs and REST
+# emit. One bot costs one lookup across both rounds; a deleted author is looked up per PR.
 inventory_bin="$TEMP_ROOT/inventory-bin"
 mkdir -p "$inventory_bin"
 cat > "$inventory_bin/gh" <<'GH_STUB'
@@ -726,12 +727,13 @@ case "$*" in
     exit 1 ;;
   'api graphql '*review-requested:viewer*) printf 'META\t0\tfalse\t0\n' ;;
   'api graphql '*)
-    printf 'META\t2\tfalse\t2\n'
+    printf 'META\t4\tfalse\t4\n'
     printf 'ITEM\thttps://api.github.com/repos/acme/app\t1\tviewer\thttps://github.com/acme/app/pull/1\tfalse\n'
-    printf 'ITEM\thttps://api.github.com/repos/acme/app\t2\t-\thttps://github.com/acme/app/pull/2\ttrue\n' ;;
-  'api repos/acme/app/pulls/2 --jq .user.login')
-    printf 'x\n' >> "$STUB_AUTHOR_LOOKUPS"
-    printf 'Copilot\n' ;;
+    printf 'ITEM\thttps://api.github.com/repos/acme/app\t2\t-Bot:copilot-swe-agent\thttps://github.com/acme/app/pull/2\ttrue\n'
+    printf 'ITEM\thttps://api.github.com/repos/acme/app\t3\t-Bot:copilot-swe-agent\thttps://github.com/acme/app/pull/3\tfalse\n'
+    printf 'ITEM\thttps://api.github.com/repos/acme/app\t4\t-\thttps://github.com/acme/app/pull/4\tfalse\n' ;;
+  'api repos/acme/app/pulls/2 --jq .user.login') printf 'pulls/2\n' >> "$STUB_AUTHOR_LOOKUPS"; printf 'Copilot\n' ;;
+  'api repos/acme/app/pulls/4 --jq .user.login') printf 'pulls/4\n' >> "$STUB_AUTHOR_LOOKUPS"; printf 'ghost\n' ;;
   *) printf 'unexpected inventory gh invocation: %s\n' "$*" >&2; exit 64 ;;
 esac
 GH_STUB
@@ -741,10 +743,11 @@ inventory_output=$(PATH="$inventory_bin:$PATH" STUB_REST_SEARCHES="$TEMP_ROOT/re
   "$ROOT/skills/process-prs/scripts/pr-inventory.sh" 2> "$TEMP_ROOT/inventory.err")
 assert_eq "$inventory_output" "$(printf '%s\n' \
   $'https://api.github.com/repos/acme/app\t1\tviewer\thttps://github.com/acme/app/pull/1\tfalse' \
-  $'https://api.github.com/repos/acme/app\t2\tCopilot\thttps://github.com/acme/app/pull/2\ttrue')"
+  $'https://api.github.com/repos/acme/app\t2\tCopilot\thttps://github.com/acme/app/pull/2\ttrue' \
+  $'https://api.github.com/repos/acme/app\t3\tCopilot\thttps://github.com/acme/app/pull/3\tfalse' \
+  $'https://api.github.com/repos/acme/app\t4\tghost\thttps://github.com/acme/app/pull/4\tfalse')"
 assert_eq "$(wc -l < "$TEMP_ROOT/rest-searches" | tr -d ' ')" 1
-# Both verification rounds see the bot PR, but its author is looked up only once.
-assert_eq "$(wc -l < "$TEMP_ROOT/author-lookups" | tr -d ' ')" 1
+assert_eq "$(tr '\n' ' ' < "$TEMP_ROOT/author-lookups")" 'pulls/2 pulls/4 '
 grep -F 'using GraphQL search' "$TEMP_ROOT/inventory.err" >/dev/null ||
   fail 'inventory did not report the GraphQL fallback'
 
