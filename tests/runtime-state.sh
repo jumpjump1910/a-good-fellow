@@ -729,17 +729,22 @@ case "$*" in
     printf 'META\t2\tfalse\t2\n'
     printf 'ITEM\thttps://api.github.com/repos/acme/app\t1\tviewer\thttps://github.com/acme/app/pull/1\tfalse\n'
     printf 'ITEM\thttps://api.github.com/repos/acme/app\t2\t-\thttps://github.com/acme/app/pull/2\ttrue\n' ;;
-  'api repos/acme/app/pulls/2 --jq .user.login') printf 'Copilot\n' ;;
+  'api repos/acme/app/pulls/2 --jq .user.login')
+    printf 'x\n' >> "$STUB_AUTHOR_LOOKUPS"
+    printf 'Copilot\n' ;;
   *) printf 'unexpected inventory gh invocation: %s\n' "$*" >&2; exit 64 ;;
 esac
 GH_STUB
 chmod +x "$inventory_bin/gh"
 inventory_output=$(PATH="$inventory_bin:$PATH" STUB_REST_SEARCHES="$TEMP_ROOT/rest-searches" \
+  STUB_AUTHOR_LOOKUPS="$TEMP_ROOT/author-lookups" \
   "$ROOT/skills/process-prs/scripts/pr-inventory.sh" 2> "$TEMP_ROOT/inventory.err")
 assert_eq "$inventory_output" "$(printf '%s\n' \
   $'https://api.github.com/repos/acme/app\t1\tviewer\thttps://github.com/acme/app/pull/1\tfalse' \
   $'https://api.github.com/repos/acme/app\t2\tCopilot\thttps://github.com/acme/app/pull/2\ttrue')"
 assert_eq "$(wc -l < "$TEMP_ROOT/rest-searches" | tr -d ' ')" 1
+# Both verification rounds see the bot PR, but its author is looked up only once.
+assert_eq "$(wc -l < "$TEMP_ROOT/author-lookups" | tr -d ' ')" 1
 grep -F 'using GraphQL search' "$TEMP_ROOT/inventory.err" >/dev/null ||
   fail 'inventory did not report the GraphQL fallback'
 

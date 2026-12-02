@@ -24,7 +24,10 @@ FILTER='
 RATE_LIMITED=75
 SEARCH_BACKEND=rest
 SEARCH_ERR=$(mktemp "${TMPDIR:-/tmp}/good-fellow-pr-inventory-err.XXXXXX")
-trap 'rm -f "$SEARCH_ERR"' EXIT
+# A PR's author never changes, so each REST author lookup is cached for the whole
+# invocation. Searches run in command substitutions, so the cache lives in a file.
+AUTHOR_CACHE=$(mktemp "${TMPDIR:-/tmp}/good-fellow-pr-inventory-authors.XXXXXX")
+trap 'rm -f "$SEARCH_ERR" "$AUTHOR_CACHE"' EXIT
 
 GRAPHQL_QUERY='query($q: String!, $endCursor: String) {
   search(query: $q, type: ISSUE, first: 100, after: $endCursor) {
@@ -59,7 +62,12 @@ graphql_search() {
 $line
 EOF
     if [ "$kind" = ITEM ] && [ "$c" = - ]; then
-      c=$(gh api "repos/${a#https://api.github.com/repos/}/pulls/$b" --jq '.user.login') || return $?
+      c=$(awk -F '\t' -v repo="$a" -v number="$b" \
+        '$1 == repo && $2 == number { print $3; exit }' "$AUTHOR_CACHE")
+      if [ -z "$c" ]; then
+        c=$(gh api "repos/${a#https://api.github.com/repos/}/pulls/$b" --jq '.user.login') || return $?
+        printf '%s\t%s\t%s\n' "$a" "$b" "$c" >> "$AUTHOR_CACHE"
+      fi
       line="$kind"$'\t'"$a"$'\t'"$b"$'\t'"$c"$'\t'"$d"$'\t'"$e"
     fi
     printf '%s\n' "$line"
