@@ -712,4 +712,35 @@ assert_eq "$(cat "$maintenance_state/maintenance-source-updated")" "$expected_so
 grep -F "source_updated=$expected_source_head" "$TEMP_ROOT/maintenance-source.out" >/dev/null ||
   fail 'maintenance did not report the source fast-forward'
 
+# A rate-limited REST search switches the rest of the run to GraphQL search, and a bot
+# author resolves to its REST login so rows match what handoffs and REST emit.
+inventory_bin="$TEMP_ROOT/inventory-bin"
+mkdir -p "$inventory_bin"
+cat > "$inventory_bin/gh" <<'GH_STUB'
+#!/usr/bin/env bash
+case "$*" in
+  'api user --jq .login') printf 'viewer\n' ;;
+  *search/issues*)
+    printf 'x\n' >> "$STUB_REST_SEARCHES"
+    printf 'gh: You have exceeded a secondary rate limit (HTTP 403)\n' >&2
+    exit 1 ;;
+  'api graphql '*review-requested:viewer*) printf 'META\t0\tfalse\t0\n' ;;
+  'api graphql '*)
+    printf 'META\t2\tfalse\t2\n'
+    printf 'ITEM\thttps://api.github.com/repos/acme/app\t1\tviewer\thttps://github.com/acme/app/pull/1\tfalse\n'
+    printf 'ITEM\thttps://api.github.com/repos/acme/app\t2\t-\thttps://github.com/acme/app/pull/2\ttrue\n' ;;
+  'api repos/acme/app/pulls/2 --jq .user.login') printf 'Copilot\n' ;;
+  *) printf 'unexpected inventory gh invocation: %s\n' "$*" >&2; exit 64 ;;
+esac
+GH_STUB
+chmod +x "$inventory_bin/gh"
+inventory_output=$(PATH="$inventory_bin:$PATH" STUB_REST_SEARCHES="$TEMP_ROOT/rest-searches" \
+  "$ROOT/skills/process-prs/scripts/pr-inventory.sh" 2> "$TEMP_ROOT/inventory.err")
+assert_eq "$inventory_output" "$(printf '%s\n' \
+  $'https://api.github.com/repos/acme/app\t1\tviewer\thttps://github.com/acme/app/pull/1\tfalse' \
+  $'https://api.github.com/repos/acme/app\t2\tCopilot\thttps://github.com/acme/app/pull/2\ttrue')"
+assert_eq "$(wc -l < "$TEMP_ROOT/rest-searches" | tr -d ' ')" 1
+grep -F 'using GraphQL search' "$TEMP_ROOT/inventory.err" >/dev/null ||
+  fail 'inventory did not report the GraphQL fallback'
+
 printf 'runtime state tests passed\n'
