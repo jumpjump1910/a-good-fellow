@@ -210,6 +210,14 @@ checkpoint below arrives. Ending a tick right after a `reviewing` save with minu
 left is the same scheduling defect: a large review or fix must use each tick's whole
 budget, or every later row starves while it crawls.
 
+Publishing is part of the item, not new deep work. Once a fix or review is complete,
+commit, push, reply, or submit it in this tick unless the 90-second checkpoint has
+arrived; saving `reviewing` over finished work because pushing to an actively reviewed
+PR or writing a careful reply "needs a fresh tick" is the same defect. A point only the
+user can decide (billing, product, rollout) never holds the item or ends the tick
+early: keep working every other open point, then ship and state that decision in the
+reply.
+
 Do not checkpoint early to reserve time for the skills that run after this one. The
 90-second checkpoint before `GOOD_FELLOW_RUN_STOP_AT_EPOCH`, plus the window between
 that stop time and the hard deadline, already covers their inventory and the final
@@ -340,7 +348,8 @@ of skipping the row or restarting from nothing each tick:
   failure clears the handoff and restarts the item fresh; never hand-merge a stale
   patch.
 - Ship only when every item is handled and the touched paths' checks pass, then
-  finalize as above and clear the handoff.
+  finalize as above and clear the handoff. An item awaiting the user's decision is
+  handled once the reply states the decision and the facts it rests on (§1).
 
 "Nothing awaiting a reply" needs a rule for comments that @-mention a third party —
 another reviewer, `@copilot`, any bot. Such a comment still makes the latest feedback

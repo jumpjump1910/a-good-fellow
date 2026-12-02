@@ -129,7 +129,10 @@ VERSION_RUNNER="$DEPLOY_DIR/run-good-fellow.sh"
   minute or two after the tick started and owed work rotated without a receipt—means
   the agent invented its own time requirement. The floor is the only start gate, so
   this is a defect, not a capacity problem: raising `GOOD_FELLOW_MAX_RUNTIME` will not
-  fix it. §5 below covers the runtime side (suggest `/onboard` for a stale runtime).
+  fix it. So is a finished fix or review saved as `reviewing` with minutes left
+  because pushing or replying "needs a fresh tick", or a tick ended early because one
+  point awaits the user's decision. §5 below covers the runtime side (suggest
+  `/onboard` for a stale runtime).
   Also look in the scheduled agent's memory (for Claude,
   `~/.claude/projects/*good-fellow-deploy*/memory/`) for a note that records the
   deferral as a rule—a long run of "deferred again" lines is the tell—and offer to
