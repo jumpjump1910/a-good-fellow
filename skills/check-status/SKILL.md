@@ -71,6 +71,7 @@ Classify each run by its final line:
 | `hit the Ns timeout` | the sweep ran out of time; work rolls to the next tick |
 | `<agent> failed (status N); falling back to <other>` | an unsuccessful attempt continued on the next available agent, regardless of error type |
 | `<agent> failed (status N); Ns left is too little to restart` | insufficient shared time remains for another attempt; work rolls to the next tick |
+| `<agent> stopped with Ns left while <PR> is reviewing; continuing it` | the agent ended right after a `reviewing` save; the runner relaunched it on that handoff. Seen every tick, it means the model keeps breaking process-prs §1. |
 | `sweep incomplete after attempts: ...` | all available attempts failed or time ran out; inspect the preceding errors |
 | `FATAL: gh not logged in` | GitHub credentials gone |
 | `FATAL: no authenticated agent CLI` | agent credentials gone |
