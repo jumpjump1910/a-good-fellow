@@ -234,6 +234,13 @@ Requirements the generated script must satisfy:
   1200-second cadence to 1199 with a warning instead of bricking every scheduled run.
   Clamp an oversized review floor to the resulting cleanup-safe maximum for the same
   reason.
+- **Early-stop backstop**: a model can end a clean attempt right after saving a
+  `reviewing` handoff with most of the tick unused, despite process-prs forbidding it
+  (in production one PR held the queue for hours this way). When an attempt exits 0,
+  a `reviewing` handoff exists, a handoff file was written during that attempt, and
+  the review floor plus 120s still fits, relaunch the same agent on that handoff —
+  at most twice per tick. Requiring a write by the attempt that just ended means an
+  agent that exits without touching the handoff can never loop.
 - **Review priority and deadline**: run `process-prs` first, then the other owner
   sweeps, and run `reply-notifications` last so it can consume their receipts and
   clear only work they actually covered. Export absolute run and stop epochs, and
@@ -416,19 +423,8 @@ fi
 case "$AGENT" in claude|codex|cursor) ;; *) log "FATAL: invalid GOOD_FELLOW_AGENT: $AGENT"; exit 64 ;; esac
 log "agent CLI: $AGENT"
 
-PROMPT="You are running an unattended good-fellow sweep on behalf of the user.
-
-$MAINTENANCE_NOTE
-
-First read $REPO_DIR/docs/conventions.md and ~/.good-fellow/instruction.md and obey
-both throughout. Then execute these four skills in order, each per its SKILL.md:
-
-1. process-prs         ($REPO_DIR/skills/process-prs/SKILL.md)
-2. fix-assigned-issues ($REPO_DIR/skills/fix-assigned-issues/SKILL.md)
-3. join-discussions    ($REPO_DIR/skills/join-discussions/SKILL.md)
-4. reply-notifications ($REPO_DIR/skills/reply-notifications/SKILL.md)
-
-Read those exact deployment paths directly. Do not invoke a global slash command or
+# Shared by the sweep prompt and the early-stop continuation prompt below.
+PROMPT_RULES="Read those exact deployment paths directly. Do not invoke a global slash command or
 Skill registry entry: interactive skills may be symlinks to a mutable checkout, while
 the files above are the immutable runtime selected for this sweep.
 
@@ -453,7 +449,21 @@ because this item needs an unavailable prerequisite.
 No user is present: never wait for input, never act on a guess about facts you cannot
 verify, and finish with one consolidated report of everything done, checkpointed,
 and skipped."
-[ "${GOOD_FELLOW_DRY_RUN:-0}" = "1" ] && PROMPT='Reply with exactly: good-fellow dry run ok. Do nothing else.'
+PROMPT="You are running an unattended good-fellow sweep on behalf of the user.
+
+$MAINTENANCE_NOTE
+
+First read $REPO_DIR/docs/conventions.md and ~/.good-fellow/instruction.md and obey
+both throughout. Then execute these four skills in order, each per its SKILL.md:
+
+1. process-prs         ($REPO_DIR/skills/process-prs/SKILL.md)
+2. fix-assigned-issues ($REPO_DIR/skills/fix-assigned-issues/SKILL.md)
+3. join-discussions    ($REPO_DIR/skills/join-discussions/SKILL.md)
+4. reply-notifications ($REPO_DIR/skills/reply-notifications/SKILL.md)
+
+$PROMPT_RULES"
+DRY_RUN_PROMPT='Reply with exactly: good-fellow dry run ok. Do nothing else.'
+[ "${GOOD_FELLOW_DRY_RUN:-0}" = "1" ] && PROMPT=$DRY_RUN_PROMPT
 
 # Parameterised by seconds so a fallback run inherits only the time this tick has
 # left, never a fresh full MAX_RUNTIME that would overrun the cron cadence.
@@ -484,6 +494,9 @@ run_agent() {
 # re-entrant: resume their durable queue/handoffs and check existing marked outcomes
 # before writing. Every CLI gets at most one attempt, including an explicit preference.
 cd "$REPO_DIR"
+# Touched before every agent attempt; the early-stop backstop below only continues a
+# handoff that the attempt which just ended actually wrote.
+ATTEMPT_MARK="$STATE_DIR/.attempt-started"
 STATUS=1
 ATTEMPTED=" "
 for AGENT_CANDIDATE in "$AGENT" claude codex cursor; do
@@ -502,12 +515,54 @@ for AGENT_CANDIDATE in "$AGENT" claude codex cursor; do
   ATTEMPTED="$ATTEMPTED$AGENT_CANDIDATE "
   TIMEOUT_CMD=$(timeout_cmd_for "$REMAINING")
   AGENT=$AGENT_CANDIDATE; STATUS=0
+  touch "$ATTEMPT_MARK"
   run_agent "$AGENT" || STATUS=$?
   [ "$STATUS" -ne 0 ] || break
 done
 if [ "$STATUS" -ne 0 ]; then
   log "sweep incomplete after attempts:$ATTEMPTED(status $STATUS); remaining work rolls to next tick"
 fi
+
+# Early-stop backstop. process-prs forbids ending a tick right after saving a
+# `reviewing` handoff while the floor still fits, but a model can do it anyway and
+# starve every later row for hours. Continue that handoff in this tick instead. Only
+# a handoff written by the attempt that just ended qualifies, so an agent that exits
+# without touching it cannot loop; the floor and a cap of two bound the rest.
+HANDOFF_TOOL="$REPO_DIR/skills/process-prs/scripts/pr-handoff.sh"
+CONTINUATIONS=0
+while [ "$STATUS" -eq 0 ] && [ "$CONTINUATIONS" -lt 2 ] && [ -x "$HANDOFF_TOOL" ]; do
+  REVIEWING=$("$HANDOFF_TOOL" reviewing-key 2>/dev/null | tr '\t' ' ') || REVIEWING=""
+  [ -n "$REVIEWING" ] || break
+  WRITTEN=$(find "$STATE_DIR" -maxdepth 1 -name 'process-prs-handoff-*.state' \
+    -newer "$ATTEMPT_MARK" 2>/dev/null) || WRITTEN=""
+  [ -n "$WRITTEN" ] || break
+  REMAINING=$((GOOD_FELLOW_RUN_DEADLINE_EPOCH - $(date +%s)))
+  [ "$REMAINING" -gt $((GOOD_FELLOW_MIN_REVIEW_SECONDS + 120)) ] || break
+  CONTINUATIONS=$((CONTINUATIONS + 1))
+  log "$AGENT stopped with ${REMAINING}s left while $REVIEWING is reviewing; continuing it (continuation $CONTINUATIONS)"
+  PROMPT="You are continuing an unattended good-fellow sweep on behalf of the user. The
+previous agent attempt in this tick exited with ${REMAINING}s left right after saving
+a reviewing handoff for $REVIEWING. Under process-prs that is a scheduling defect: a
+reviewing save is a checkpoint, not a pause, and only the 90-second checkpoint before
+the stop time ends work on the item.
+
+First read $REPO_DIR/docs/conventions.md and ~/.good-fellow/instruction.md and obey
+both throughout. Then:
+
+1. process-prs         ($REPO_DIR/skills/process-prs/SKILL.md): the reviewing handoff
+   is row 1. Resume it and keep working it — fix, test, commit, push, reply — until it
+   finalizes, hits a real blocker, or the 90-second checkpoint arrives. Then continue
+   the queue while the floor fits.
+2. reply-notifications ($REPO_DIR/skills/reply-notifications/SKILL.md) as the final
+   cleanup. fix-assigned-issues and join-discussions already ran this tick; skip them.
+
+$PROMPT_RULES"
+  [ "${GOOD_FELLOW_DRY_RUN:-0}" = "1" ] && PROMPT=$DRY_RUN_PROMPT
+  TIMEOUT_CMD=$(timeout_cmd_for "$REMAINING")
+  touch "$ATTEMPT_MARK"
+  STATUS=0
+  run_agent "$AGENT" || STATUS=$?
+done
 
 if [ "$STATUS" = 124 ] || [ "$STATUS" = 137 ]; then
   log "hit the ${MAX_RUNTIME}s timeout; rest rolls to next tick"

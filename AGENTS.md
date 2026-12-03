@@ -33,7 +33,9 @@ Skills (each in `skills/<name>/SKILL.md`):
   `dev` via `create-pr`, never pushed to the head directly; a reported race is fixed as
   its whole class, not one interleaving); review others' PRs (every critical issue of
   a HEAD in one comment, grouped by the invariant they break; otherwise a concise,
-  concrete rationale, with bare `LGTM` only for extremely simple changes; fail closed on incomplete evidence or stale state,
+  concrete rationale, with bare `LGTM` only for extremely simple changes; every
+  completed review also lists what it checked and found sound, and later rounds
+  confirm or explicitly overturn those conclusions; fail closed on incomplete evidence or stale state,
   approve only when clean and review was requested, leave a visible HEAD-bound
   waiting outcome when external gates block approval, and persist fair round-robin
   progress plus HEAD/state-bound handoffs across bounded runs).

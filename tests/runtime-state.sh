@@ -586,6 +586,52 @@ assert_eq "$(cut -d ' ' -f 1 "$STUB_AGENT_ATTEMPTS")" claude
 printf '%s\n' "$short_output" | grep -F 'too little to restart' >/dev/null ||
   fail 'failed attempt did not report the exhausted tick budget'
 
+# Early-stop backstop: a clean attempt that just saved a `reviewing` handoff with the
+# floor still fitting is relaunched on it, at most twice; a handoff the attempt did
+# not write never triggers a continuation. The stub ages the attempt marker before
+# "saving", so the newer-than check does not depend on timestamp resolution.
+mkdir -p "$runner_deploy/runtime/skills/process-prs"
+cp -R "$ROOT/skills/process-prs/scripts" "$runner_deploy/runtime/skills/process-prs/"
+export STUB_HANDOFF_FIXTURE="$dup_new"
+export STUB_SAVES="$TEMP_ROOT/stub-saves"
+cat > "$runner_home/.local/bin/claude" <<'EARLY_STOP_STUB'
+#!/usr/bin/env bash
+state="$HOME/.good-fellow"
+printf 'claude %s\n' "$(printf '%s\n' "$2" | head -1 | cut -c 1-40)" >> "$STUB_AGENT_ATTEMPTS"
+saves=$(cat "$STUB_SAVES")
+if [ "$saves" -gt 0 ]; then
+  printf '%s\n' $((saves - 1)) > "$STUB_SAVES"
+  touch -t 200001010000 "$state/.attempt-started"
+  cp "$STUB_HANDOFF_FIXTURE" "$state/"
+fi
+exit 0
+EARLY_STOP_STUB
+chmod +x "$runner_home/.local/bin/claude"
+fixture_copy="$runner_home/.good-fellow/${dup_new##*/}"
+
+for case in always once never; do
+  case "$case" in
+    always) printf '9\n' > "$STUB_SAVES"; expected=3 ;;
+    once) printf '1\n' > "$STUB_SAVES"; expected=2 ;;
+    never)
+      printf '0\n' > "$STUB_SAVES"; expected=1
+      cp "$dup_new" "$fixture_copy"; touch -t 200001010000 "$fixture_copy" ;;
+  esac
+  : > "$STUB_AGENT_ATTEMPTS"
+  early_output=$(HOME="$runner_home" CLAUDE_CODE_OAUTH_TOKEN=test "$runner" 2>&1)
+  assert_eq "$(wc -l < "$STUB_AGENT_ATTEMPTS" | tr -d ' ')" "$expected"
+  printf '%s\n' "$early_output" | grep -F 'done (status 0)' >/dev/null ||
+    fail "early-stop $case did not finish cleanly"
+  if [ "$expected" -gt 1 ]; then
+    printf '%s\n' "$early_output" | grep -F 'owner/repi 2 is reviewing; continuing it' >/dev/null ||
+      fail "early-stop $case did not log the continuation"
+    assert_eq "$(sed -n 2p "$STUB_AGENT_ATTEMPTS")" 'claude You are continuing an unattended good-fe'
+  elif printf '%s\n' "$early_output" | grep -F 'continuing it' >/dev/null; then
+    fail 'an untouched handoff triggered a continuation'
+  fi
+  rm -f "$fixture_copy"
+done
+
 # Run the exact deployment-retention block from onboard against controlled names.
 for suffix in 1 2 3 4 5; do
   mkdir -p "$runner_home/.good-fellow/deploy-$suffix"
