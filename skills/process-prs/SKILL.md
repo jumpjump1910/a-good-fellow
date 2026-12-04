@@ -361,9 +361,9 @@ feedback ours, so later ticks see nothing awaiting a reply until someone posts a
 another reviewer, `@copilot`, any bot. Such a comment still makes the latest feedback
 not ours, so it always reaches the feedback path; decide it by who owes the answer, not
 by who was tagged. While the addressee has not answered and the comment is under an hour
-old, it is not a work item: give them the first turn and let the next tick see whether
-they took it. This is the only deferral allowed here, and it expires rather than
-becoming silence — past an hour an unanswered question about the user's own PR is the
+old, it is not a work item: post no note, give them the first turn, and let the next
+tick see whether they took it. This is the only deferral allowed here, and it expires
+rather than becoming silence — past an hour an unanswered question about the user's own PR is the
 author's to answer. If the addressee did answer, post a no-reply note (conventions §4,
 "No silent non-replies") when the answer is right, and reply correcting it when it is
 wrong or incomplete on correctness, pricing, compatibility, or data safety, naming the wrong part and citing the code. A bot's reply

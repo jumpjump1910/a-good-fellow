@@ -288,8 +288,9 @@ When a sweep reads a human-authored item that is addressed to the user or concer
 their work and decides not to give it a substantive answer, it posts a short
 **no-reply note** in the same place instead of moving on silently. That covers a
 review, comment, or thread reply on a PR or issue, a mention, and a reply to one of
-our comments. Decisions to wait, to defer to someone else, or to treat an item as
-already answered are included. The note:
+our comments. Final decisions count too: waiting with no deadline on a named decision
+or person, deferring to someone else, or treating an item as already answered. The
+note:
 
 - links each item it covers;
 - gives the concrete reason no reply is posted, for example: already answered (link
@@ -301,8 +302,9 @@ already answered are included. The note:
 
 Post at most one note per subject per run, covering every withheld item on it; a
 withheld item inside an inline review thread gets its note as a reply in that thread
-instead. A note answers its
-items for idempotence: post nothing more for them unless a later item arrives.
+instead. Never post a second note for the same items. A note settles its items only
+when it records a final decision. It never cancels a reply or deadline a skill still
+owes, so that work stays eligible for reassessment.
 
 No note is needed for:
 
@@ -312,7 +314,10 @@ No note is needed for:
   cannot authenticate is safe here because it only suppresses output. This rule keeps
   two good-fellow instances from answering each other's notes indefinitely;
 - an item a later reply or note from the authenticated user already covers;
-- an item routed to another skill this run, because that owner applies this rule.
+- an item routed to another skill this run, because that owner applies this rule;
+- an item under a time-bound wait the skill reassesses on its own, such as
+  `process-prs` §2A's one-hour first turn for a tagged third party. When the wait
+  ends, the skill replies or posts the note then.
 
 The note is only a visible record. It does not change any skill's read, receipt, or
 approval rules: an item that would stay unread without the note stays unread, and the
