@@ -259,6 +259,9 @@ this repo.
   into shell commands (PRs are addressed by number).
 - **Idempotent**: a marker authored by the authenticated user prevents duplicate
   replies and re-reviews; copied marker text from other participants is never trusted.
+- **No silent non-replies**: when a sweep reads a human comment, review, or mention
+  addressed to you and decides not to answer it, it posts one short note saying why
+  and what would change that, instead of moving on without a word.
 - **Bounded**: single-instance lock plus an 18-minute timeout per run; never
   force-pushes, closes, or merges anything; the only PR-state mutation is approving a
   clean PR you were asked to review.

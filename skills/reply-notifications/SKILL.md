@@ -46,8 +46,9 @@ paths or receipt keys. Null `last_read_at` is normalized to `-`, matching the he
 For each candidate, fetch the subject via its API URL and read enough of the thread to
 understand context. Reply **only** when a response from the user is actually called
 for: a direct question to them, a request blocked on their input you can answer from
-repo context, or a follow-up to something they said. When in doubt, don't reply — just
-mark read.
+repo context, or a follow-up to something they said. When in doubt, don't answer
+substantively. Post a no-reply note instead (conventions §4, "No silent non-replies";
+its exceptions cover automated authors and bare acknowledgments), then mark read.
 
 Idempotence: skip if the latest comment is already from the user's login. Treat the
 good-fellow marker as ours only when that same login authored the containing item;
@@ -183,6 +184,7 @@ After all notification work, including a time-budgeted partial pass, run:
 "$RECEIPTS" prune
 ```
 
-End with a short tally: replied (with links), ordinary marked read without reply,
+End with a short tally: replied (with links), no-reply notes (with links), ordinary
+marked read without a note (with the exception that applied),
 routed marked read by receipt, routed terminal/no-longer-owned, still actionable left
 unread, and skipped-uncertain.

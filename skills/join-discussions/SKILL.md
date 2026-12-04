@@ -56,11 +56,14 @@ an incomplete page or time-budget deferral is not a covered result.
 Skip when:
 - the user already replied in the same mentioning thread after the latest mention, or
   a later reply explicitly answers that mention (mere later activity elsewhere does
-  not count; a marker is ours only on that login's item) → record `answered`;
-- the mention needs no response (FYI, changelog credit, resolved thread) → record
-  `no-response-needed`;
+  not count; a marker is ours only on that login's item; a no-reply note is not an
+  answer) → record `answered`;
+- the mention needs no response (FYI, changelog credit, resolved thread) → post a
+  no-reply note (conventions §4, "No silent non-replies") unless one of its exceptions
+  applies, then record `no-response-needed`;
 - answering requires knowledge only the user has (opinions on their roadmap,
-  commitments, private context) → record nothing and note it in the report.
+  commitments, private context) → post a no-reply note saying which of the user's own
+  decisions or information is needed, record nothing, and note it in the report.
 
 ## 3. Reply
 
@@ -111,5 +114,5 @@ later discussions. Never mark the notification here;
 
 ## 4. Report
 
-Tally: replied (links), covered receipts, skipped-needs-user,
+Tally: replied (links), no-reply notes (links), covered receipts, skipped-needs-user,
 skipped-no-response-needed, deferred, and receipt failures.
