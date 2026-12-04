@@ -282,6 +282,47 @@ the marker; a body that is just an `@<path>` string means the file was not read 
 immediately `PATCH` that comment with the real contents (`-F body=@"$BODY_FILE"`) and
 treat the post as failed until the fix is confirmed.
 
+### No silent non-replies
+
+When a sweep reads a human-authored item that is addressed to the user or concerns
+their work and decides not to give it a substantive answer, it posts a short
+**no-reply note** in the same place instead of moving on silently. That covers a
+review, comment, or thread reply on a PR or issue, a mention, and a reply to one of
+our comments. Final decisions count too: waiting with no deadline on a named decision
+or person, deferring to someone else, or treating an item as already answered. The
+note:
+
+- links each item it covers;
+- gives the concrete reason no reply is posted, for example: already answered (link
+  that answer), it repeats a point still waiting on a named decision or person,
+  another participant answered correctly, or nothing was asked;
+- says what would lead to a reply or further action;
+- follows the thread's language and ends with the visible signature and
+  `<!-- good-fellow:v1 action=no-reply re=<node-id>[,<node-id>...] -->`.
+
+Post at most one note per subject per run, covering every withheld item on it; a
+withheld item inside an inline review thread gets its note as a reply in that thread
+instead. Never post a second note for the same items. A note settles its items only
+when it records a final decision. It never cancels a reply or deadline a skill still
+owes, so that work stays eligible for reassessment.
+
+No note is needed for:
+
+- automated authors (CI, Copilot overviews, dependabot, release or changelog bots);
+- pure acknowledgments with no question or claim (thanks, 👍, a bare LGTM);
+- an item that is itself a no-reply note, whoever wrote it. Honouring a marker you
+  cannot authenticate is safe here because it only suppresses output. This rule keeps
+  two good-fellow instances from answering each other's notes indefinitely;
+- an item a later reply or note from the authenticated user already covers;
+- an item routed to another skill this run, because that owner applies this rule;
+- an item under a time-bound wait the skill reassesses on its own, such as
+  `process-prs` §2A's one-hour first turn for a tagged third party. When the wait
+  ends, the skill replies or posts the note then.
+
+The note is only a visible record. It does not change any skill's read, receipt, or
+approval rules: an item that would stay unread without the note stays unread, and the
+note never counts as review coverage.
+
 ## 5. Idempotence
 
 Before acting on any PR, issue, thread, or discussion:
