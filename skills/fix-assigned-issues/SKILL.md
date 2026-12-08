@@ -236,7 +236,8 @@ actually rejects a subject that moved meanwhile.
 - `fixed`: a user-authored open PR was verified to close this issue, or **create-pr**
   successfully opened such a PR.
 - `answered`: the answer comment succeeded, or a current authenticated-user answer is
-  verified to cover the issue's latest state.
+  verified to cover the issue's latest state. A resource notice (conventions §7) is
+  never such an answer.
 - `clarified`: the clarifying comment succeeded, or a current authenticated-user
   clarification is verified to cover the issue's latest state.
 - `declined`: a concrete refusal/non-completion comment satisfying Step 2 succeeded,

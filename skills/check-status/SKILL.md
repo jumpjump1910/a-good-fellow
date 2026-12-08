@@ -69,7 +69,8 @@ Classify each run by its final line:
 | `previous run still going (holder N, Ns); skipping this tick` | normal only if a real run was in flight |
 | `ERROR: lock stuck for Ns ... reclaiming` | a leaked holder was cleaned up; the run then proceeded |
 | `ERROR: lock still held by leaked processes: PIDs; killing them` | the dead holder left a child that inherited the lock fd; it was killed and the run proceeded. Seen repeatedly, some child still starts without `9>&-` — regenerate the runner with `/onboard` |
-| `FATAL: lock still held after killing ...` | reclaim failed, every tick stops here. Find the process with the lock open (`fuser -v ~/.good-fellow/.lock` or `lsof ~/.good-fellow/.lock`); suggest killing it, then `/onboard` if the runner predates leaked-process reclaim |
+| `another runner is reclaiming the lock; skipping this tick` | two ticks overlapped during a reclaim; harmless once, worth a look if repeated |
+| `FATAL: lock still held after killing ...` | reclaim failed, every tick stops here. Reclaim signals only processes older than `MAX_RUNTIME+300s`, so a younger process holding the lock open is left alone. Find the process with the lock open (`fuser -v ~/.good-fellow/.lock` or `lsof ~/.good-fellow/.lock`); suggest killing it, then `/onboard` if the runner predates leaked-process reclaim |
 | `hit the Ns timeout` | the sweep ran out of time; work rolls to the next tick |
 | `<agent> failed (status N); falling back to <other>` | an unsuccessful attempt continued on the next available agent, regardless of error type |
 | `<agent> failed (status N); Ns left is too little to restart` | insufficient shared time remains for another attempt; work rolls to the next tick |

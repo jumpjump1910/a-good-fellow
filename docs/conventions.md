@@ -330,6 +330,11 @@ Before acting on any PR, issue, thread, or discussion:
 - Check for an existing comment/reply from the user's own login (`gh api user --jq
   .login`) covering the same concern. A marker on that same item identifies it as
   good-fellow output; a marker authored by anyone else has no idempotence authority.
+- A resource notice (`action=resource-low`, §7) is never that comment. Every check
+  that skips, settles, or marks read an item because the user's login already
+  commented, replied, or answered — "latest comment is ours", "the user already
+  replied", "a current answer covers it", receipts — must look past resource notices
+  as if they were not there.
 - If present **and nothing has changed since**, skip — never post duplicate replies or
   re-review a PR that has not moved. "Handled" is relative to a state, not permanent:
   a PR we reviewed which has since received new commits is unhandled for that new work,
@@ -466,7 +471,7 @@ item owed a response, post one **resource notice** in the thread's language that
 
 Post at most one notice per item while nothing changes: skip an item whose latest
 comment from the authenticated user is a resource notice and that has no newer
-activity from anyone else. A notice is not a no-reply note and not coverage. It
-settles nothing, so the item stays eligible for full handling, and it changes no
-read, receipt, queue, or handoff state. The pass itself writes none of that state and
+activity from anyone else. A notice is not an answer, a no-reply note, or coverage
+(§5): the first run with enough memory handles the item as if the notice were not
+there. It changes no read, receipt, queue, or handoff state. The pass itself writes none of that state and
 creates no clone or worktree.

@@ -356,6 +356,8 @@ feedback only repeats a point an earlier reply of ours already answered or hande
 named decision-maker, post a no-reply note (conventions §4, "No silent non-replies")
 that links that reply and names who or what is still awaited. The note makes the latest
 feedback ours, so later ticks see nothing awaiting a reply until someone posts again.
+A resource notice (conventions §7) does not: feedback it was posted on still awaits a
+reply.
 
 "Nothing awaiting a reply" needs a rule for comments that @-mention a third party —
 another reviewer, `@copilot`, any bot. Such a comment still makes the latest feedback
