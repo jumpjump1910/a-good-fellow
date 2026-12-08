@@ -239,6 +239,15 @@ Requirements the generated script must satisfy:
   1200-second cadence to 1199 with a warning instead of bricking every scheduled run.
   Clamp an oversized review floor to the resulting cleanup-safe maximum for the same
   reason.
+- **Memory gate**: right after the auth check and before the maintenance check,
+  measure available memory (Linux `MemAvailable`, macOS free+inactive+speculative+
+  purgeable pages). Below `GOOD_FELLOW_MIN_AVAILABLE_MB` (default 2048; 0 disables),
+  never start a sweep that clones, builds, or tests: log the measurement and run the
+  agent only for the notice-only pass of `docs/conventions.md` §7, handing it a
+  one-line report (host, primary IP, available/total memory, load average, the three
+  largest processes by name only). Skip maintenance and the early-stop backstop in
+  that mode. An unmeasurable value counts as enough. In production a sweep kept
+  starting on a machine at 97% memory with no swap, and everything on it timed out.
 - **Early-stop backstop**: a model can end a clean attempt right after saving a
   `reviewing` handoff with most of the tick unused, despite process-prs forbidding it
   (in production one PR held the queue for hours this way). When an attempt exits 0,
@@ -331,6 +340,9 @@ MAX_RUNTIME="${GOOD_FELLOW_MAX_RUNTIME:-1080}"
 GOOD_FELLOW_MIN_REVIEW_SECONDS="${GOOD_FELLOW_MIN_REVIEW_SECONDS:-480}"
 case "$MAX_RUNTIME" in ''|0[0-9]*|*[!0-9]*) printf 'invalid GOOD_FELLOW_MAX_RUNTIME\n' >&2; exit 64 ;; esac
 case "$GOOD_FELLOW_MIN_REVIEW_SECONDS" in ''|0[0-9]*|*[!0-9]*) printf 'invalid GOOD_FELLOW_MIN_REVIEW_SECONDS\n' >&2; exit 64 ;; esac
+GOOD_FELLOW_MIN_AVAILABLE_MB="${GOOD_FELLOW_MIN_AVAILABLE_MB:-2048}"
+case "$GOOD_FELLOW_MIN_AVAILABLE_MB" in ''|0[0-9]*|*[!0-9]*) printf 'invalid GOOD_FELLOW_MIN_AVAILABLE_MB\n' >&2; exit 64 ;; esac
+export GOOD_FELLOW_MIN_AVAILABLE_MB
 [ "$MAX_RUNTIME" -gt 180 ] || { printf 'GOOD_FELLOW_MAX_RUNTIME must be at least 181 seconds\n' >&2; exit 64; }
 if [ "$MAX_RUNTIME" -ge 1200 ]; then
   printf 'GOOD_FELLOW_MAX_RUNTIME=%s reaches/exceeds the 20-minute cadence; clamping to 1199\n' "$MAX_RUNTIME" >&2
@@ -423,11 +435,42 @@ fi
 $(timeout_cmd_for 60) gh auth status >/dev/null 2>&1 9>&- ||
   { log "FATAL: gh not logged in (or gh auth status timed out); run onboard"; exit 78; }
 
+# --- memory gate --------------------------------------------------------------
+# Prints "<available MB> <total MB>", or nothing when this OS gives no reading.
+memory_mb() {
+  if [ -r /proc/meminfo ]; then
+    awk '/^MemAvailable:/{a=$2} /^MemTotal:/{t=$2} END{if (a && t) printf "%d %d", a/1024, t/1024}' /proc/meminfo
+  elif command -v vm_stat >/dev/null 2>&1; then
+    page=$(sysctl -n hw.pagesize 2>/dev/null || echo 4096)
+    total=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+    vm_stat | awk -v p="$page" -v t="$total" '/^Pages (free|inactive|speculative|purgeable):/{gsub(/\./,"",$NF); s+=$NF}
+      END{if (t > 0) printf "%d %d", s*p/1048576, t/1048576}'
+  fi
+}
+# Identifies the machine for whoever reads the notice. The route lookup sends no packet.
+primary_ip() {
+  ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+  [ -n "$ip" ] || ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  [ -n "$ip" ] || ip=$(ipconfig getifaddr "$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')" 2>/dev/null)
+  printf '%s' "${ip:-unknown}"
+}
+RESOURCE_LOW=0; RESOURCE_REPORT=""
+read -r MEM_AVAILABLE_MB MEM_TOTAL_MB <<< "$(memory_mb)" || true
+if [ -n "${MEM_TOTAL_MB:-}" ] && [ "$GOOD_FELLOW_MIN_AVAILABLE_MB" -gt 0 ] &&
+   [ "$MEM_AVAILABLE_MB" -lt "$GOOD_FELLOW_MIN_AVAILABLE_MB" ]; then
+  RESOURCE_LOW=1
+  # Process names only: command lines and paths can carry tokens or home directories.
+  TOP_PROCS=$(ps -A -o rss= -o comm= 2>/dev/null | sort -rn |
+    awk 'NR <= 3 {n = $0; sub(/^ *[0-9]+ +/, "", n); sub(/.*\//, "", n); printf "%s%s %dMB", (NR > 1 ? ", " : ""), n, $1 / 1024}') || true
+  RESOURCE_REPORT="host $(hostname) (IP $(primary_ip)); available memory $MEM_AVAILABLE_MB MB of $MEM_TOTAL_MB MB, below the $GOOD_FELLOW_MIN_AVAILABLE_MB MB floor; load average $(uptime | sed 's/.*load averages*: //'); largest processes: ${TOP_PROCS:-unknown}"
+  log "resources low: $RESOURCE_REPORT; running the notice-only pass"
+fi
+
 # Network/model economy: this deterministic gate is fully offline between due
 # checks and never places gist/repository metadata in the model context.
 MAINTENANCE_NOTE=""
 MAINTENANCE_TOOL="$REPO_DIR/skills/onboard/scripts/maintenance-check.sh"
-if [ -x "$MAINTENANCE_TOOL" ]; then
+if [ "$RESOURCE_LOW" -eq 0 ] && [ -x "$MAINTENANCE_TOOL" ]; then
   MAINTENANCE_OUTPUT=$($(timeout_cmd_for 300) "$MAINTENANCE_TOOL" "$SOURCE_REPO" 2>&1 9>&-) || {
     log "maintenance: check failed or timed out; keeping the current deployment"
     log "$MAINTENANCE_OUTPUT"
@@ -502,6 +545,22 @@ both throughout. Then execute these four skills in order, each per its SKILL.md:
 4. reply-notifications ($REPO_DIR/skills/reply-notifications/SKILL.md)
 
 $PROMPT_RULES"
+if [ "$RESOURCE_LOW" -eq 1 ]; then
+  PROMPT="You are running an unattended good-fellow sweep on behalf of the user, but this
+machine is below its memory floor, measured just before this run:
+
+$RESOURCE_REPORT
+
+First read $REPO_DIR/docs/conventions.md and ~/.good-fellow/instruction.md and obey
+both throughout. Run only the notice-only pass of conventions.md §7 with the report
+above, using the selection rules of process-prs, fix-assigned-issues, join-discussions,
+and reply-notifications under $REPO_DIR/skills/ to find the items owed a response. Do
+not clone, fetch, build, test, fix, or review anything, and change no local queue,
+handoff, receipt, or notification-read state.
+
+No user is present: never wait for input, and finish with one report listing every
+notice posted and every item that already had a current one."
+fi
 DRY_RUN_PROMPT='Reply with exactly: good-fellow dry run ok. Do nothing else.'
 [ "${GOOD_FELLOW_DRY_RUN:-0}" = "1" ] && PROMPT=$DRY_RUN_PROMPT
 
@@ -563,7 +622,7 @@ fi
 # without touching it cannot loop; the floor and a cap of two bound the rest.
 HANDOFF_TOOL="$REPO_DIR/skills/process-prs/scripts/pr-handoff.sh"
 CONTINUATIONS=0
-while [ "$STATUS" -eq 0 ] && [ "$CONTINUATIONS" -lt 2 ] && [ -x "$HANDOFF_TOOL" ]; do
+while [ "$RESOURCE_LOW" -eq 0 ] && [ "$STATUS" -eq 0 ] && [ "$CONTINUATIONS" -lt 2 ] && [ -x "$HANDOFF_TOOL" ]; do
   REVIEWING=$("$HANDOFF_TOOL" reviewing-key 2>/dev/null 9>&- | tr '\t' ' ') || REVIEWING=""
   [ -n "$REVIEWING" ] || break
   WRITTEN=$(find "$STATE_DIR" -maxdepth 1 -name 'process-prs-handoff-*.state' \

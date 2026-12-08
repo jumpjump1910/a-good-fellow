@@ -50,7 +50,9 @@ setup; `check-status` never changes anything without asking.
 The scheduled entry point is `~/.good-fellow/run-good-fellow.sh` (cron, every 30
 minutes) — a stable launcher that atomically selects a versioned runtime/runner pair
 via `~/.good-fellow/deployment-current`. Before invoking a model, its deterministic
-maintenance gate stays offline until the configured interval (48 hours by default),
+memory gate switches the run to a notice-only pass when available memory is below
+`GOOD_FELLOW_MIN_AVAILABLE_MB` (conventions §7), and its deterministic maintenance
+gate stays offline until the configured interval (48 hours by default),
 then conflict-safely refreshes the instruction cache and cleanly fast-forwards a
 private managed source without touching the user's checkout. Onboard generates these
 machine-local files from `skills/onboard/SKILL.md`; they are not versioned here.

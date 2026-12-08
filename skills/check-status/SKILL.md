@@ -80,6 +80,7 @@ Classify each run by its final line:
 | `missing/invalid good-fellow deployment` | launcher pointer or selected deployment is absent/corrupt |
 | `invalid GOOD_FELLOW_AGENT` | bad agent override in `~/.good-fellow/env` or cron environment |
 | `invalid GOOD_FELLOW_*` / `must be at least` | malformed runtime/review-budget configuration |
+| `resources low: ...; running the notice-only pass` | available memory was below `GOOD_FELLOW_MIN_AVAILABLE_MB`; the run only posted resource notices. Seen tick after tick, find what is eating memory (the line names the largest processes) rather than lowering the floor |
 | `maintenance: check failed or timed out` | the source/gist refresh failed or exceeded 300s; the current deployment stays active and the sweep continues |
 | `maintenance: ... preserving ...` | a source or instruction conflict was detected and left untouched |
 | `maintenance: source_updated=<sha>` | source fast-forwarded; the same run should republish the deployment |
