@@ -38,6 +38,12 @@ personal gist file `good-fellow-instruction.md`, cached at
 the gist and this repository every 48 hours by default, outside model context; the
 scheduled sweeps therefore spend no tokens polling for updates.
 
+Before any of that, the runner checks free memory. Below `GOOD_FELLOW_MIN_AVAILABLE_MB`
+(2048 by default, set in `~/.good-fellow/env`) it clones, builds, and tests nothing.
+Instead it leaves one notice on each PR, issue, or thread waiting on you. The notice
+says the machine is short of resources and gives its host, IP, memory, load, and
+largest processes. Work resumes on the first run with enough memory.
+
 ## The skills
 
 | Skill | Runs | Purpose |

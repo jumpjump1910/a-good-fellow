@@ -330,6 +330,11 @@ Before acting on any PR, issue, thread, or discussion:
 - Check for an existing comment/reply from the user's own login (`gh api user --jq
   .login`) covering the same concern. A marker on that same item identifies it as
   good-fellow output; a marker authored by anyone else has no idempotence authority.
+- A resource notice (`action=resource-low`, §7) is never that comment. Every check
+  that skips, settles, or marks read an item because the user's login already
+  commented, replied, or answered — "latest comment is ours", "the user already
+  replied", "a current answer covers it", receipts — must look past resource notices
+  as if they were not there.
 - If present **and nothing has changed since**, skip — never post duplicate replies or
   re-review a PR that has not moved. "Handled" is relative to a state, not permanent:
   a PR we reviewed which has since received new commits is unhandled for that new work,
@@ -424,3 +429,49 @@ git config --get-urlmatch credential.helper https://github.com   # empty → pus
 - Never force-push, close, or merge anything. Never modify repository settings, labels,
   or memberships. Approving a PR is allowed only in the exact case defined by
   `process-prs`.
+
+## 7. Machine resources
+
+A sweep that clones, builds, and tests on a machine already short of memory makes it
+thrash: in production one machine sat at 97% memory with no swap and every service
+on it timed out. Never start that kind of work when memory is known to be short.
+
+The floor is `GOOD_FELLOW_MIN_AVAILABLE_MB` available memory (default 2048; 0 turns
+the check off). Measure it the way the runner does:
+
+```bash
+awk '/^MemAvailable:/{printf "%d\n", $2/1024}' /proc/meminfo           # Linux
+vm_stat | awk -v p="$(sysctl -n hw.pagesize)" '/^Pages (free|inactive|speculative|purgeable):/{gsub(/\./,"",$NF); s+=$NF} END{printf "%d\n", s*p/1048576}'   # macOS
+```
+
+- **At start.** The scheduled runner measures before anything else. Below the floor
+  it runs only the notice-only pass below, with its one-line report in the prompt.
+- **During a run.** Measure again right before each clone, fetch of a large
+  repository, build, test run, or fix. Below the floor, do not start it: post a
+  resource notice on that item instead, and treat every remaining item this run as
+  the notice-only pass does. In `process-prs`, the item takes the blocked-handoff path
+  with "machine memory below floor" as the unavailable prerequisite.
+
+### Notice-only pass
+
+Find the items owed a response with each sweep's own selection rules, using GitHub
+API reads only: a review requested from the user, unanswered feedback on the user's
+PRs, an assigned issue, a mention or question awaiting the user. An item where nobody
+is waiting on the user (say, only the user's own CI is red) needs no notice. On each
+item owed a response, post one **resource notice** in the thread's language that:
+
+- says the machine running good-fellow is short of resources, so this item is
+  skipped for now;
+- gives the report: host, IP, available and total memory, the floor, load average,
+  and the largest processes. Use process names only, never command lines, paths, or
+  environment, which can carry tokens;
+- says the item is handled automatically on the first run with enough memory;
+- ends with the visible signature and
+  `<!-- good-fellow:v1 action=resource-low -->`.
+
+Post at most one notice per item while nothing changes: skip an item whose latest
+comment from the authenticated user is a resource notice and that has no newer
+activity from anyone else. A notice is not an answer, a no-reply note, or coverage
+(§5): the first run with enough memory handles the item as if the notice were not
+there. It changes no read, receipt, queue, or handoff state. The pass itself writes none of that state and
+creates no clone or worktree.

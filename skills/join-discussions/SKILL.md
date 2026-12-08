@@ -56,8 +56,8 @@ an incomplete page or time-budget deferral is not a covered result.
 Skip when:
 - the user already replied in the same mentioning thread after the latest mention, or
   a later reply explicitly answers that mention (mere later activity elsewhere does
-  not count; a marker is ours only on that login's item; a no-reply note is not an
-  answer) → record `answered`;
+  not count; a marker is ours only on that login's item; a no-reply note or a
+  resource notice is not an answer) → record `answered`;
 - the mention needs no response (FYI, changelog credit, resolved thread) → post a
   no-reply note (conventions §4, "No silent non-replies") unless one of its exceptions
   applies, then record `no-response-needed`;

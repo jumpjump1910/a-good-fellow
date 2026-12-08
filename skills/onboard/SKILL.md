@@ -208,11 +208,21 @@ Requirements the generated script must satisfy:
   - The runner **process itself** holds the lock. Never spawn a sentinel/background
     process to hold it: if that child leaks, every later tick sees "concurrent run"
     and silently skips for days (this happened in production).
-  - Launch the agent child with the lock fd **closed** (`9>&-`) so no leaked
-    subprocess can inherit it and keep the lock alive after the runner exits.
+  - Launch every child that can block or outlive its step — the agent, `gh auth
+    status`, the maintenance check, the handoff tool — with the lock fd **closed**
+    (`9>&-`), and bound the pre-agent network checks with `timeout`. A child that
+    inherits the fd keeps the lock alive after the runner is killed; in production a
+    pre-agent check hung on a memory-starved machine and its inherited fd held the
+    lock for 15 hours, through every reclaim attempt.
   - Record the holder PID and acquisition time. A contender that finds a lock older
     than ~2×MAX_RUNTIME (healthy runs are hard-capped at MAX_RUNTIME) must treat it
-    as stuck: log loudly, kill the recorded holder, and reclaim — never skip.
+    as stuck: under a separate reclaim lock, re-check, log loudly, kill the recorded
+    holder, then (Linux) kill every other process that still has the lock file
+    open, and reclaim — never skip. Signal only processes running longer than any
+    healthy run (MAX_RUNTIME+300s), so a run that took the lock meanwhile, its
+    children, or a reused PID are never killed. Close fd 9 inside a command
+    substitution with `exec 9>&-` before its pipeline, since the substitution's own
+    shell inherits the fd too.
   - Open the flock file with append (`9>>`), not truncate (`9>`): a truncating open
     happens even when the contender then fails to get the lock, which would reset
     the staleness clock on every tick.
@@ -234,6 +244,15 @@ Requirements the generated script must satisfy:
   1200-second cadence to 1199 with a warning instead of bricking every scheduled run.
   Clamp an oversized review floor to the resulting cleanup-safe maximum for the same
   reason.
+- **Memory gate**: right after the auth check and before the maintenance check,
+  measure available memory (Linux `MemAvailable`, macOS free+inactive+speculative+
+  purgeable pages). Below `GOOD_FELLOW_MIN_AVAILABLE_MB` (default 2048; 0 disables),
+  never start a sweep that clones, builds, or tests: log the measurement and run the
+  agent only for the notice-only pass of `docs/conventions.md` §7, handing it a
+  one-line report (host, primary IP, available/total memory, load average, the three
+  largest processes by name only). Skip maintenance and the early-stop backstop in
+  that mode. An unmeasurable value counts as enough. In production a sweep kept
+  starting on a machine at 97% memory with no swap, and everything on it timed out.
 - **Early-stop backstop**: a model can end a clean attempt right after saving a
   `reviewing` handoff with most of the tick unused, despite process-prs forbidding it
   (in production one PR held the queue for hours this way). When an attempt exits 0,
@@ -326,6 +345,9 @@ MAX_RUNTIME="${GOOD_FELLOW_MAX_RUNTIME:-1080}"
 GOOD_FELLOW_MIN_REVIEW_SECONDS="${GOOD_FELLOW_MIN_REVIEW_SECONDS:-480}"
 case "$MAX_RUNTIME" in ''|0[0-9]*|*[!0-9]*) printf 'invalid GOOD_FELLOW_MAX_RUNTIME\n' >&2; exit 64 ;; esac
 case "$GOOD_FELLOW_MIN_REVIEW_SECONDS" in ''|0[0-9]*|*[!0-9]*) printf 'invalid GOOD_FELLOW_MIN_REVIEW_SECONDS\n' >&2; exit 64 ;; esac
+GOOD_FELLOW_MIN_AVAILABLE_MB="${GOOD_FELLOW_MIN_AVAILABLE_MB:-2048}"
+case "$GOOD_FELLOW_MIN_AVAILABLE_MB" in ''|0[0-9]*|*[!0-9]*) printf 'invalid GOOD_FELLOW_MIN_AVAILABLE_MB\n' >&2; exit 64 ;; esac
+export GOOD_FELLOW_MIN_AVAILABLE_MB
 [ "$MAX_RUNTIME" -gt 180 ] || { printf 'GOOD_FELLOW_MAX_RUNTIME must be at least 181 seconds\n' >&2; exit 64; }
 if [ "$MAX_RUNTIME" -ge 1200 ]; then
   printf 'GOOD_FELLOW_MAX_RUNTIME=%s reaches/exceeds the 20-minute cadence; clamping to 1199\n' "$MAX_RUNTIME" >&2
@@ -347,14 +369,50 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/usr/sbi
 mkdir -p "$STATE_DIR/logs" "$STATE_DIR/worktrees"
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*"; }
 
+# Parameterised by seconds so a fallback run inherits only the time this tick has
+# left, never a fresh full MAX_RUNTIME that would overrun the cron cadence.
+timeout_cmd_for() {
+  if command -v timeout >/dev/null 2>&1; then printf 'timeout --kill-after=30 %s' "$1"
+  elif command -v gtimeout >/dev/null 2>&1; then printf 'gtimeout --kill-after=30 %s' "$1"
+  fi
+}
+
 # --- single-instance lock, orphan-proof ---------------------------------------
-# The runner PROCESS holds the lock (flock on Linux, atomic mkdir on macOS); the
-# agent child is started with the lock fd closed (9>&-) so a leaked subprocess can
-# never keep the lock. A lock older than STALE_AFTER cannot belong to a healthy run
-# (runs are capped at MAX_RUNTIME): kill the holder and reclaim, never skip forever.
+# The runner PROCESS holds the lock (flock on Linux, atomic mkdir on macOS). Every
+# child that can block or outlive a step is started with the lock fd closed (9>&-), so
+# a hung or leaked subprocess can never keep the lock. A lock older than STALE_AFTER
+# cannot belong to a healthy run (runs are capped at MAX_RUNTIME): one reclaimer at a
+# time kills the holder and every process still holding the lock file open — but only
+# processes older than any healthy run — and reclaims, never skipping forever.
 LOCK="$STATE_DIR/.lock"; PIDFILE="$STATE_DIR/.lock.pid"
 STALE_AFTER=$((MAX_RUNTIME * 2 + 300))
+STALE_PID_AGE=$((MAX_RUNTIME + 300))
 age_of() { m=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0); echo $(( $(date +%s) - m )); }
+# Seconds PID has been running; empty when it is gone. etime ([[dd-]hh:]mm:ss) is the
+# portable column (etimes is procps-only).
+pid_age() {
+  ps -o etime= -p "$1" 2>/dev/null | awk '{n = split($1, a, /[-:]/); s = a[n] + a[n-1] * 60
+    if (n >= 3) s += a[n-2] * 3600; if (index($1, "-")) s += a[1] * 86400; print s}'
+}
+# True only for a live process older than any healthy run, so a run that took the
+# lock meanwhile — and its children — is never signalled, nor a reused PID.
+is_stale_pid() { a=$(pid_age "$1"); [ -n "$a" ] && [ "$a" -gt "$STALE_PID_AGE" ]; }
+LOCK_REAL="$(cd "$STATE_DIR" && pwd -P)/.lock"
+# Linux only: sets LEAKED to the stale PIDs other than this runner that have the lock
+# file open. A child that inherited fd 9 from a killed holder keeps the flock alive
+# after the holder is gone. find runs straight from this shell (no subshell or
+# pipeline, which would themselves inherit fd 9 and be listed) with the lock fd closed.
+lock_users() {
+  LEAKED=""
+  [ -d /proc/self/fd ] || return 0
+  find /proc/[0-9]*/fd -maxdepth 1 -lname "$LOCK_REAL" > "$LOCK.users" 2>/dev/null 9>&- || true
+  while IFS=/ read -r _ _ pid _; do
+    [ "$pid" = "$$" ] && continue
+    case " $LEAKED " in *" $pid "*) continue ;; esac
+    is_stale_pid "$pid" && LEAKED="$LEAKED $pid"
+  done < "$LOCK.users"
+  rm -f "$LOCK.users"
+}
 
 if command -v flock >/dev/null 2>&1; then
   exec 9>>"$LOCK"   # >> not >: opening must not reset the staleness clock
@@ -363,9 +421,29 @@ if command -v flock >/dev/null 2>&1; then
     if [ "$age" -le "$STALE_AFTER" ]; then
       log "previous run still going (holder $holder, ${age}s); skipping this tick"; exit 0
     fi
-    log "ERROR: lock stuck for ${age}s (holder $holder); killing holder and reclaiming"
-    kill "$holder" 2>/dev/null || true; sleep 5; kill -9 "$holder" 2>/dev/null || true
-    flock -w 30 9 || { log "FATAL: lock still held after killing $holder; manual cleanup needed"; exit 75; }
+    # One reclaimer at a time, re-checked under the reclaim lock: another runner may
+    # have reclaimed, or a new run taken the lock, since the first look.
+    exec 8>>"$LOCK.reclaim"
+    flock -n 8 || { log "another runner is reclaiming the lock; skipping this tick"; exit 0; }
+    if ! flock -n 9; then
+      holder=$(cat "$PIDFILE" 2>/dev/null || echo unknown); age=$(age_of "$PIDFILE")
+      if [ "$age" -le "$STALE_AFTER" ]; then
+        log "previous run still going (holder $holder, ${age}s); skipping this tick"; exit 0
+      fi
+      log "ERROR: lock stuck for ${age}s (holder $holder); killing holder and reclaiming"
+      if is_stale_pid "$holder"; then
+        kill "$holder" 2>/dev/null || true; sleep 5; kill -9 "$holder" 2>/dev/null || true
+      fi
+      if ! flock -w 5 9; then
+        lock_users
+        if [ -n "$LEAKED" ]; then
+          log "ERROR: lock still held by leaked processes:$LEAKED; killing them"
+          kill $LEAKED 2>/dev/null || true; sleep 5; kill -9 $LEAKED 2>/dev/null || true
+        fi
+        flock -w 30 9 || { log "FATAL: lock still held after killing $holder$LEAKED; manual cleanup needed"; exit 75; }
+      fi
+    fi
+    exec 8>&-
   fi
   echo $$ > "$PIDFILE"
 else
@@ -382,14 +460,51 @@ else
   trap 'rm -rf "$LOCK.d" 2>/dev/null || true' EXIT
 fi
 
-gh auth status >/dev/null 2>&1 || { log "FATAL: gh not logged in; run onboard"; exit 78; }
+# Network calls before the agent are bounded too: on a stalled network or a
+# thrashing machine they would otherwise hang with the lock held until STALE_AFTER.
+$(timeout_cmd_for 60) gh auth status >/dev/null 2>&1 9>&- ||
+  { log "FATAL: gh not logged in (or gh auth status timed out); run onboard"; exit 78; }
+
+# --- memory gate --------------------------------------------------------------
+# Prints "<available MB> <total MB>", or nothing when this OS gives no reading.
+memory_mb() {
+  if [ -r /proc/meminfo ]; then
+    # Presence, not value: 0 kB available is a real (and the worst) reading.
+    awk '/^MemAvailable:/{a=$2; seen=1} /^MemTotal:/{t=$2} END{if (seen && t) printf "%d %d", a/1024, t/1024}' /proc/meminfo
+  elif command -v vm_stat >/dev/null 2>&1; then
+    page=$(sysctl -n hw.pagesize 2>/dev/null || echo 4096)
+    total=$(sysctl -n hw.memsize 2>/dev/null || echo 0)
+    vm_stat | awk -v p="$page" -v t="$total" '/^Pages (free|inactive|speculative|purgeable):/{gsub(/\./,"",$NF); s+=$NF}
+      END{if (t > 0) printf "%d %d", s*p/1048576, t/1048576}'
+  fi
+}
+# Identifies the machine for whoever reads the notice. The route lookup sends no packet.
+primary_ip() {
+  ip=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+  [ -n "$ip" ] || ip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  [ -n "$ip" ] || ip=$(ipconfig getifaddr "$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')" 2>/dev/null)
+  printf '%s' "${ip:-unknown}"
+}
+RESOURCE_LOW=0; RESOURCE_REPORT=""
+read -r MEM_AVAILABLE_MB MEM_TOTAL_MB <<< "$(memory_mb)" || true
+if [ -n "${MEM_TOTAL_MB:-}" ] && [ "$GOOD_FELLOW_MIN_AVAILABLE_MB" -gt 0 ] &&
+   [ "$MEM_AVAILABLE_MB" -lt "$GOOD_FELLOW_MIN_AVAILABLE_MB" ]; then
+  RESOURCE_LOW=1
+  # Process names only: command lines and paths can carry tokens or home directories.
+  TOP_PROCS=$(ps -A -o rss= -o comm= 2>/dev/null | sort -rn |
+    awk 'NR <= 3 {n = $0; sub(/^ *[0-9]+ +/, "", n); sub(/.*\//, "", n); printf "%s%s %dMB", (NR > 1 ? ", " : ""), n, $1 / 1024}') || true
+  RESOURCE_REPORT="host $(hostname) (IP $(primary_ip)); available memory $MEM_AVAILABLE_MB MB of $MEM_TOTAL_MB MB, below the $GOOD_FELLOW_MIN_AVAILABLE_MB MB floor; load average $(uptime | sed 's/.*load averages*: //'); largest processes: ${TOP_PROCS:-unknown}"
+  log "resources low: $RESOURCE_REPORT; running the notice-only pass"
+fi
 
 # Network/model economy: this deterministic gate is fully offline between due
 # checks and never places gist/repository metadata in the model context.
 MAINTENANCE_NOTE=""
 MAINTENANCE_TOOL="$REPO_DIR/skills/onboard/scripts/maintenance-check.sh"
-if [ -x "$MAINTENANCE_TOOL" ]; then
-  MAINTENANCE_OUTPUT=$("$MAINTENANCE_TOOL" "$SOURCE_REPO" 2>&1) || {
+if [ "$RESOURCE_LOW" -eq 0 ] && [ -x "$MAINTENANCE_TOOL" ]; then
+  # exec 9>&- first: the substitution's own shell must not hold the lock either.
+  MAINTENANCE_OUTPUT=$(exec 9>&-; $(timeout_cmd_for 300) "$MAINTENANCE_TOOL" "$SOURCE_REPO" 2>&1) || {
+    log "maintenance: check failed or timed out; keeping the current deployment"
     log "$MAINTENANCE_OUTPUT"
     MAINTENANCE_OUTPUT=""
   }
@@ -462,16 +577,25 @@ both throughout. Then execute these four skills in order, each per its SKILL.md:
 4. reply-notifications ($REPO_DIR/skills/reply-notifications/SKILL.md)
 
 $PROMPT_RULES"
+if [ "$RESOURCE_LOW" -eq 1 ]; then
+  PROMPT="You are running an unattended good-fellow sweep on behalf of the user, but this
+machine is below its memory floor, measured just before this run:
+
+$RESOURCE_REPORT
+
+First read $REPO_DIR/docs/conventions.md and ~/.good-fellow/instruction.md and obey
+both throughout. Run only the notice-only pass of conventions.md §7 with the report
+above, using the selection rules of process-prs, fix-assigned-issues, join-discussions,
+and reply-notifications under $REPO_DIR/skills/ to find the items owed a response. Do
+not clone, fetch, build, test, fix, or review anything, and change no local queue,
+handoff, receipt, or notification-read state.
+
+No user is present: never wait for input, and finish with one report listing every
+notice posted and every item that already had a current one."
+fi
 DRY_RUN_PROMPT='Reply with exactly: good-fellow dry run ok. Do nothing else.'
 [ "${GOOD_FELLOW_DRY_RUN:-0}" = "1" ] && PROMPT=$DRY_RUN_PROMPT
 
-# Parameterised by seconds so a fallback run inherits only the time this tick has
-# left, never a fresh full MAX_RUNTIME that would overrun the cron cadence.
-timeout_cmd_for() {
-  if command -v timeout >/dev/null 2>&1; then printf 'timeout --kill-after=30 %s' "$1"
-  elif command -v gtimeout >/dev/null 2>&1; then printf 'gtimeout --kill-after=30 %s' "$1"
-  fi
-}
 TIMEOUT_CMD=$(timeout_cmd_for "$MAX_RUNTIME")
 
 # 9>&- everywhere: the agent (and anything it leaks) must never inherit the lock fd.
@@ -530,8 +654,8 @@ fi
 # without touching it cannot loop; the floor and a cap of two bound the rest.
 HANDOFF_TOOL="$REPO_DIR/skills/process-prs/scripts/pr-handoff.sh"
 CONTINUATIONS=0
-while [ "$STATUS" -eq 0 ] && [ "$CONTINUATIONS" -lt 2 ] && [ -x "$HANDOFF_TOOL" ]; do
-  REVIEWING=$("$HANDOFF_TOOL" reviewing-key 2>/dev/null | tr '\t' ' ') || REVIEWING=""
+while [ "$RESOURCE_LOW" -eq 0 ] && [ "$STATUS" -eq 0 ] && [ "$CONTINUATIONS" -lt 2 ] && [ -x "$HANDOFF_TOOL" ]; do
+  REVIEWING=$(exec 9>&-; "$HANDOFF_TOOL" reviewing-key 2>/dev/null | tr '\t' ' ') || REVIEWING=""
   [ -n "$REVIEWING" ] || break
   WRITTEN=$(find "$STATE_DIR" -maxdepth 1 -name 'process-prs-handoff-*.state' \
     -newer "$ATTEMPT_MARK" 2>/dev/null) || WRITTEN=""
