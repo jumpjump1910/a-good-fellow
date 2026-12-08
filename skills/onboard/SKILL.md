@@ -208,11 +208,16 @@ Requirements the generated script must satisfy:
   - The runner **process itself** holds the lock. Never spawn a sentinel/background
     process to hold it: if that child leaks, every later tick sees "concurrent run"
     and silently skips for days (this happened in production).
-  - Launch the agent child with the lock fd **closed** (`9>&-`) so no leaked
-    subprocess can inherit it and keep the lock alive after the runner exits.
+  - Launch every child that can block or outlive its step — the agent, `gh auth
+    status`, the maintenance check, the handoff tool — with the lock fd **closed**
+    (`9>&-`), and bound the pre-agent network checks with `timeout`. A child that
+    inherits the fd keeps the lock alive after the runner is killed; in production a
+    pre-agent check hung on a memory-starved machine and its inherited fd held the
+    lock for 15 hours, through every reclaim attempt.
   - Record the holder PID and acquisition time. A contender that finds a lock older
     than ~2×MAX_RUNTIME (healthy runs are hard-capped at MAX_RUNTIME) must treat it
-    as stuck: log loudly, kill the recorded holder, and reclaim — never skip.
+    as stuck: log loudly, kill the recorded holder, then (Linux) kill every other
+    process that still has the lock file open, and reclaim — never skip.
   - Open the flock file with append (`9>>`), not truncate (`9>`): a truncating open
     happens even when the contender then fails to get the lock, which would reset
     the staleness clock on every tick.
@@ -347,14 +352,38 @@ export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/usr/sbi
 mkdir -p "$STATE_DIR/logs" "$STATE_DIR/worktrees"
 log() { printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$*"; }
 
+# Parameterised by seconds so a fallback run inherits only the time this tick has
+# left, never a fresh full MAX_RUNTIME that would overrun the cron cadence.
+timeout_cmd_for() {
+  if command -v timeout >/dev/null 2>&1; then printf 'timeout --kill-after=30 %s' "$1"
+  elif command -v gtimeout >/dev/null 2>&1; then printf 'gtimeout --kill-after=30 %s' "$1"
+  fi
+}
+
 # --- single-instance lock, orphan-proof ---------------------------------------
-# The runner PROCESS holds the lock (flock on Linux, atomic mkdir on macOS); the
-# agent child is started with the lock fd closed (9>&-) so a leaked subprocess can
-# never keep the lock. A lock older than STALE_AFTER cannot belong to a healthy run
-# (runs are capped at MAX_RUNTIME): kill the holder and reclaim, never skip forever.
+# The runner PROCESS holds the lock (flock on Linux, atomic mkdir on macOS). Every
+# child that can block or outlive a step is started with the lock fd closed (9>&-), so
+# a hung or leaked subprocess can never keep the lock. A lock older than STALE_AFTER
+# cannot belong to a healthy run (runs are capped at MAX_RUNTIME): kill the holder and
+# every process still holding the lock file open, and reclaim — never skip forever.
 LOCK="$STATE_DIR/.lock"; PIDFILE="$STATE_DIR/.lock.pid"
 STALE_AFTER=$((MAX_RUNTIME * 2 + 300))
 age_of() { m=$(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || echo 0); echo $(( $(date +%s) - m )); }
+LOCK_REAL="$(cd "$STATE_DIR" && pwd -P)/.lock"
+# Linux only: sets LEAKED to the PIDs other than this runner that have the lock file
+# open. A child that inherited fd 9 from a killed holder keeps the flock alive after
+# the holder is gone. find runs straight from this shell (no subshell or pipeline,
+# which would themselves inherit fd 9 and be listed) with the lock fd closed.
+lock_users() {
+  LEAKED=""
+  [ -d /proc/self/fd ] || return 0
+  find /proc/[0-9]*/fd -maxdepth 1 -lname "$LOCK_REAL" > "$LOCK.users" 2>/dev/null 9>&- || true
+  while IFS=/ read -r _ _ pid _; do
+    [ "$pid" = "$$" ] && continue
+    case " $LEAKED " in *" $pid "*) ;; *) LEAKED="$LEAKED $pid" ;; esac
+  done < "$LOCK.users"
+  rm -f "$LOCK.users"
+}
 
 if command -v flock >/dev/null 2>&1; then
   exec 9>>"$LOCK"   # >> not >: opening must not reset the staleness clock
@@ -365,7 +394,14 @@ if command -v flock >/dev/null 2>&1; then
     fi
     log "ERROR: lock stuck for ${age}s (holder $holder); killing holder and reclaiming"
     kill "$holder" 2>/dev/null || true; sleep 5; kill -9 "$holder" 2>/dev/null || true
-    flock -w 30 9 || { log "FATAL: lock still held after killing $holder; manual cleanup needed"; exit 75; }
+    if ! flock -w 5 9; then
+      lock_users
+      if [ -n "$LEAKED" ]; then
+        log "ERROR: lock still held by leaked processes:$LEAKED; killing them"
+        kill $LEAKED 2>/dev/null || true; sleep 5; kill -9 $LEAKED 2>/dev/null || true
+      fi
+      flock -w 30 9 || { log "FATAL: lock still held after killing $holder$LEAKED; manual cleanup needed"; exit 75; }
+    fi
   fi
   echo $$ > "$PIDFILE"
 else
@@ -382,14 +418,18 @@ else
   trap 'rm -rf "$LOCK.d" 2>/dev/null || true' EXIT
 fi
 
-gh auth status >/dev/null 2>&1 || { log "FATAL: gh not logged in; run onboard"; exit 78; }
+# Network calls before the agent are bounded too: on a stalled network or a
+# thrashing machine they would otherwise hang with the lock held until STALE_AFTER.
+$(timeout_cmd_for 60) gh auth status >/dev/null 2>&1 9>&- ||
+  { log "FATAL: gh not logged in (or gh auth status timed out); run onboard"; exit 78; }
 
 # Network/model economy: this deterministic gate is fully offline between due
 # checks and never places gist/repository metadata in the model context.
 MAINTENANCE_NOTE=""
 MAINTENANCE_TOOL="$REPO_DIR/skills/onboard/scripts/maintenance-check.sh"
 if [ -x "$MAINTENANCE_TOOL" ]; then
-  MAINTENANCE_OUTPUT=$("$MAINTENANCE_TOOL" "$SOURCE_REPO" 2>&1) || {
+  MAINTENANCE_OUTPUT=$($(timeout_cmd_for 300) "$MAINTENANCE_TOOL" "$SOURCE_REPO" 2>&1 9>&-) || {
+    log "maintenance: check failed or timed out; keeping the current deployment"
     log "$MAINTENANCE_OUTPUT"
     MAINTENANCE_OUTPUT=""
   }
@@ -465,13 +505,6 @@ $PROMPT_RULES"
 DRY_RUN_PROMPT='Reply with exactly: good-fellow dry run ok. Do nothing else.'
 [ "${GOOD_FELLOW_DRY_RUN:-0}" = "1" ] && PROMPT=$DRY_RUN_PROMPT
 
-# Parameterised by seconds so a fallback run inherits only the time this tick has
-# left, never a fresh full MAX_RUNTIME that would overrun the cron cadence.
-timeout_cmd_for() {
-  if command -v timeout >/dev/null 2>&1; then printf 'timeout --kill-after=30 %s' "$1"
-  elif command -v gtimeout >/dev/null 2>&1; then printf 'gtimeout --kill-after=30 %s' "$1"
-  fi
-}
 TIMEOUT_CMD=$(timeout_cmd_for "$MAX_RUNTIME")
 
 # 9>&- everywhere: the agent (and anything it leaks) must never inherit the lock fd.
@@ -531,7 +564,7 @@ fi
 HANDOFF_TOOL="$REPO_DIR/skills/process-prs/scripts/pr-handoff.sh"
 CONTINUATIONS=0
 while [ "$STATUS" -eq 0 ] && [ "$CONTINUATIONS" -lt 2 ] && [ -x "$HANDOFF_TOOL" ]; do
-  REVIEWING=$("$HANDOFF_TOOL" reviewing-key 2>/dev/null | tr '\t' ' ') || REVIEWING=""
+  REVIEWING=$("$HANDOFF_TOOL" reviewing-key 2>/dev/null 9>&- | tr '\t' ' ') || REVIEWING=""
   [ -n "$REVIEWING" ] || break
   WRITTEN=$(find "$STATE_DIR" -maxdepth 1 -name 'process-prs-handoff-*.state' \
     -newer "$ATTEMPT_MARK" 2>/dev/null) || WRITTEN=""

@@ -68,16 +68,19 @@ Classify each run by its final line:
 | `done (status 0)` | clean run |
 | `previous run still going (holder N, Ns); skipping this tick` | normal only if a real run was in flight |
 | `ERROR: lock stuck for Ns ... reclaiming` | a leaked holder was cleaned up; the run then proceeded |
+| `ERROR: lock still held by leaked processes: PIDs; killing them` | the dead holder left a child that inherited the lock fd; it was killed and the run proceeded. Seen repeatedly, some child still starts without `9>&-` — regenerate the runner with `/onboard` |
+| `FATAL: lock still held after killing ...` | reclaim failed, every tick stops here. Find the process with the lock open (`fuser -v ~/.good-fellow/.lock` or `lsof ~/.good-fellow/.lock`); suggest killing it, then `/onboard` if the runner predates leaked-process reclaim |
 | `hit the Ns timeout` | the sweep ran out of time; work rolls to the next tick |
 | `<agent> failed (status N); falling back to <other>` | an unsuccessful attempt continued on the next available agent, regardless of error type |
 | `<agent> failed (status N); Ns left is too little to restart` | insufficient shared time remains for another attempt; work rolls to the next tick |
 | `<agent> stopped with Ns left while <PR> is reviewing; continuing it` | the agent ended right after a `reviewing` save; the runner relaunched it on that handoff. Seen every tick, it means the model keeps breaking process-prs §1. |
 | `sweep incomplete after attempts: ...` | all available attempts failed or time ran out; inspect the preceding errors |
-| `FATAL: gh not logged in` | GitHub credentials gone |
+| `FATAL: gh not logged in` | GitHub credentials gone — or, with `(or gh auth status timed out)`, the network or machine was too slow to answer within 60s; check `gh auth status` by hand before asking for a re-login |
 | `FATAL: no authenticated agent CLI` | agent credentials gone |
 | `missing/invalid good-fellow deployment` | launcher pointer or selected deployment is absent/corrupt |
 | `invalid GOOD_FELLOW_AGENT` | bad agent override in `~/.good-fellow/env` or cron environment |
 | `invalid GOOD_FELLOW_*` / `must be at least` | malformed runtime/review-budget configuration |
+| `maintenance: check failed or timed out` | the source/gist refresh failed or exceeded 300s; the current deployment stays active and the sweep continues |
 | `maintenance: ... preserving ...` | a source or instruction conflict was detected and left untouched |
 | `maintenance: source_updated=<sha>` | source fast-forwarded; the same run should republish the deployment |
 | `done (status N)` with N≠0 | the agent itself errored — read the body of that log |
