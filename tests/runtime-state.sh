@@ -481,7 +481,7 @@ exit 0
 GH_AUTH_STUB
 cat > "$runner_home/.local/bin/claude" <<'CLAUDE_STUB'
 #!/usr/bin/env bash
-printf 'good-fellow dry run ok.\n'
+printf 'GOOD_FELLOW_DRY_RUN_OK.\n'
 CLAUDE_STUB
 chmod +x "$runner" "$runner_home/.local/bin/gh" "$runner_home/.local/bin/claude"
 runner_output=$(HOME="$runner_home" CLAUDE_CODE_OAUTH_TOKEN=test \
@@ -491,10 +491,46 @@ printf '%s\n' "$runner_output" | grep -F 'clamping to 1199' >/dev/null ||
   fail 'legacy max runtime was not clamped'
 printf '%s\n' "$runner_output" | grep -F 'clamping to 1079' >/dev/null ||
   fail 'oversized review floor was not clamped'
-printf '%s\n' "$runner_output" | grep -Fx 'good-fellow dry run ok.' >/dev/null ||
+printf '%s\n' "$runner_output" | grep -E '^[^[:alnum:]]*GOOD_FELLOW_DRY_RUN_OK[^[:alnum:]]*$' >/dev/null ||
   fail 'clamped runner did not reach the dry-run sentinel'
 printf '%s\n' "$runner_output" | grep -F 'done (status 0)' >/dev/null ||
   fail 'clamped runner did not finish cleanly'
+
+# A dry run while another process holds the lock (upgrade mode smoke-tests from inside
+# the sweep that holds it) runs alongside without taking it and leaves the holder's
+# PID file and attempt mark alone. A real run on the same lock still skips the tick.
+runner_state="$runner_home/.good-fellow"
+printf 'sweep-holder\n' > "$runner_state/.lock.pid"
+touch -t 202001010000 "$runner_state/.attempt-started" "$TEMP_ROOT/mark-ref"
+lock_holder=""
+if command -v flock >/dev/null 2>&1; then
+  ( exec 9>>"$runner_state/.lock"; flock 9; exec sleep 60 ) & lock_holder=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    flock -n "$runner_state/.lock" true || break; sleep 0.1
+  done
+  ! flock -n "$runner_state/.lock" true || fail 'test lock holder never took the lock'
+else
+  mkdir "$runner_state/.lock.d"; printf 'sweep-holder\n' > "$runner_state/.lock.d/pid"
+fi
+shared_output=$(HOME="$runner_home" CLAUDE_CODE_OAUTH_TOKEN=test \
+  GOOD_FELLOW_DRY_RUN=1 "$runner" 2>&1)
+printf '%s\n' "$shared_output" | grep -F 'dry run: lock held by sweep-holder' >/dev/null ||
+  fail 'dry run did not report the held lock'
+printf '%s\n' "$shared_output" | grep -F 'GOOD_FELLOW_DRY_RUN_OK' >/dev/null ||
+  fail 'dry run under a held lock did not reach the sentinel'
+printf '%s\n' "$shared_output" | grep -F 'done (status 0)' >/dev/null ||
+  fail 'dry run under a held lock did not finish cleanly'
+assert_eq "$(cat "$runner_state/.lock.pid")" sweep-holder
+[ -z "$(find "$runner_state/.attempt-started" -newer "$TEMP_ROOT/mark-ref")" ] ||
+  fail 'dry run under a held lock touched the holder attempt mark'
+skip_output=$(HOME="$runner_home" CLAUDE_CODE_OAUTH_TOKEN=test "$runner" 2>&1)
+printf '%s\n' "$skip_output" | grep -F 'previous run still going (holder sweep-holder' >/dev/null ||
+  fail 'a real run did not skip a held lock'
+if [ -n "$lock_holder" ]; then kill "$lock_holder"; wait "$lock_holder" 2>/dev/null || true
+else rm -rf "$runner_state/.lock.d"
+fi
+rm -f "$runner_state/.lock.pid" "$runner_state/.attempt-started" \
+  "$runner_state/.attempt-started.dry-run"
 
 # Retry any unsuccessful agent, including an explicit preference. Stubs record
 # attempts and deadlines so a successful fallback cannot hide duplicate attempts
@@ -512,7 +548,7 @@ case "$agent" in
   codex) status=${STUB_CODEX_STATUS:-0} ;;
   cursor-agent) status=${STUB_CURSOR_STATUS:-0} ;;
 esac
-if [ "$status" -eq 0 ]; then printf 'good-fellow dry run ok.\n'
+if [ "$status" -eq 0 ]; then printf 'GOOD_FELLOW_DRY_RUN_OK.\n'
 else printf '%s\n' "${STUB_AGENT_ERROR:-unknown error}" >&2
 fi
 exit "$status"

@@ -227,6 +227,11 @@ Requirements the generated script must satisfy:
     happens even when the contender then fails to get the lock, which would reset
     the staleness clock on every tick.
   - Every skip logs the holder PID and lock age so repeated skips are diagnosable.
+  - A dry run (`GOOD_FELLOW_DRY_RUN=1`, the smoke test) finding the lock held never
+    skips, waits, or reclaims: it logs the holder and runs alongside without the
+    lock, skipping maintenance and the early-stop backstop and using its own attempt
+    mark. Upgrade mode publishes from inside a sweep that holds the lock; in
+    production every scheduled upgrade failed its smoke test on that skip.
 - **PATH**: cron strips the environment — rebuild a PATH covering `$HOME/.local/bin`,
   `/opt/homebrew/bin`, `/usr/local/bin`, and the system dirs.
 - **Auth checks**: `gh auth status` must pass; agent CLI auto-detect in the order
@@ -414,7 +419,19 @@ lock_users() {
   rm -f "$LOCK.users"
 }
 
-if command -v flock >/dev/null 2>&1; then
+# A dry run (the onboard smoke test) changes nothing, so a held lock never makes it
+# skip, wait, or reclaim: upgrade mode publishes from inside a sweep and runs its smoke
+# test while that sweep holds the lock. It runs alongside without taking the lock.
+LOCK_SHARED=0
+if [ "${GOOD_FELLOW_DRY_RUN:-0}" = "1" ]; then
+  if command -v flock >/dev/null 2>&1; then flock -n "$LOCK" true || LOCK_SHARED=1
+  elif [ -d "$LOCK.d" ]; then LOCK_SHARED=1
+  fi
+fi
+if [ "$LOCK_SHARED" -eq 1 ]; then
+  holder=$(cat "$PIDFILE" 2>/dev/null || cat "$LOCK.d/pid" 2>/dev/null || echo unknown)
+  log "dry run: lock held by $holder; checking without it"
+elif command -v flock >/dev/null 2>&1; then
   exec 9>>"$LOCK"   # >> not >: opening must not reset the staleness clock
   if ! flock -n 9; then
     holder=$(cat "$PIDFILE" 2>/dev/null || echo unknown); age=$(age_of "$PIDFILE")
@@ -498,10 +515,11 @@ if [ -n "${MEM_TOTAL_MB:-}" ] && [ "$GOOD_FELLOW_MIN_AVAILABLE_MB" -gt 0 ] &&
 fi
 
 # Network/model economy: this deterministic gate is fully offline between due
-# checks and never places gist/repository metadata in the model context.
+# checks and never places gist/repository metadata in the model context. A dry run
+# without the lock leaves it to the run that holds the lock.
 MAINTENANCE_NOTE=""
 MAINTENANCE_TOOL="$REPO_DIR/skills/onboard/scripts/maintenance-check.sh"
-if [ "$RESOURCE_LOW" -eq 0 ] && [ -x "$MAINTENANCE_TOOL" ]; then
+if [ "$RESOURCE_LOW" -eq 0 ] && [ "$LOCK_SHARED" -eq 0 ] && [ -x "$MAINTENANCE_TOOL" ]; then
   # exec 9>&- first: the substitution's own shell must not hold the lock either.
   MAINTENANCE_OUTPUT=$(exec 9>&-; $(timeout_cmd_for 300) "$MAINTENANCE_TOOL" "$SOURCE_REPO" 2>&1) || {
     log "maintenance: check failed or timed out; keeping the current deployment"
@@ -593,7 +611,8 @@ handoff, receipt, or notification-read state.
 No user is present: never wait for input, and finish with one report listing every
 notice posted and every item that already had a current one."
 fi
-DRY_RUN_PROMPT='Reply with exactly: good-fellow dry run ok. Do nothing else.'
+# A bare token, so a reply that adds punctuation or quotes still matches the smoke test.
+DRY_RUN_PROMPT='Reply with exactly GOOD_FELLOW_DRY_RUN_OK and nothing else.'
 [ "${GOOD_FELLOW_DRY_RUN:-0}" = "1" ] && PROMPT=$DRY_RUN_PROMPT
 
 TIMEOUT_CMD=$(timeout_cmd_for "$MAX_RUNTIME")
@@ -619,8 +638,10 @@ run_agent() {
 # before writing. Every CLI gets at most one attempt, including an explicit preference.
 cd "$REPO_DIR"
 # Touched before every agent attempt; the early-stop backstop below only continues a
-# handoff that the attempt which just ended actually wrote.
+# handoff that the attempt which just ended actually wrote. A dry run without the lock
+# keeps its own mark, so it cannot hide the lock holder's handoff writes.
 ATTEMPT_MARK="$STATE_DIR/.attempt-started"
+[ "$LOCK_SHARED" -eq 0 ] || ATTEMPT_MARK="$STATE_DIR/.attempt-started.dry-run"
 STATUS=1
 ATTEMPTED=" "
 for AGENT_CANDIDATE in "$AGENT" claude codex cursor; do
@@ -654,7 +675,7 @@ fi
 # without touching it cannot loop; the floor and a cap of two bound the rest.
 HANDOFF_TOOL="$REPO_DIR/skills/process-prs/scripts/pr-handoff.sh"
 CONTINUATIONS=0
-while [ "$RESOURCE_LOW" -eq 0 ] && [ "$STATUS" -eq 0 ] && [ "$CONTINUATIONS" -lt 2 ] && [ -x "$HANDOFF_TOOL" ]; do
+while [ "$RESOURCE_LOW" -eq 0 ] && [ "$LOCK_SHARED" -eq 0 ] && [ "$STATUS" -eq 0 ] && [ "$CONTINUATIONS" -lt 2 ] && [ -x "$HANDOFF_TOOL" ]; do
   REVIEWING=$(exec 9>&-; "$HANDOFF_TOOL" reviewing-key 2>/dev/null | tr '\t' ' ') || REVIEWING=""
   [ -n "$REVIEWING" ] || break
   WRITTEN=$(find "$STATE_DIR" -maxdepth 1 -name 'process-prs-handoff-*.state' \
@@ -711,11 +732,12 @@ chmod +x "$VERSION_RUNNER_TMP"
 bash -n "$VERSION_RUNNER_TMP"
 mv -f "$VERSION_RUNNER_TMP" "$DEPLOY_DIR/run-good-fellow.sh"
 
-# Exercise the exact unpublished runner/runtime pair. A lock-contention skip exits 0,
-# so require the dry-run sentinel and final status instead of trusting the exit code.
+# Exercise the exact unpublished runner/runtime pair. Require the dry-run sentinel and
+# final status instead of trusting the exit code. Match the sentinel loosely: models
+# add punctuation or quotes to "exact" replies.
 SMOKE_OUTPUT=$(GOOD_FELLOW_DRY_RUN=1 "$DEPLOY_DIR/run-good-fellow.sh" 2>&1)
 printf '%s\n' "$SMOKE_OUTPUT"
-printf '%s\n' "$SMOKE_OUTPUT" | grep -Fx 'good-fellow dry run ok.' >/dev/null
+printf '%s\n' "$SMOKE_OUTPUT" | grep -E '^[^[:alnum:]]*GOOD_FELLOW_DRY_RUN_OK[^[:alnum:]]*$' >/dev/null
 printf '%s\n' "$SMOKE_OUTPUT" | grep -F 'done (status 0)' >/dev/null
 
 LAUNCHER_TMP=$(mktemp "$HOME/.good-fellow/run-good-fellow.sh.XXXXXX")
@@ -819,13 +841,14 @@ logging work end to end:
 ```bash
 SMOKE_OUTPUT=$(GOOD_FELLOW_DRY_RUN=1 ~/.good-fellow/run-good-fellow.sh 2>&1)
 printf '%s\n' "$SMOKE_OUTPUT"
-printf '%s\n' "$SMOKE_OUTPUT" | grep -Fx 'good-fellow dry run ok.' >/dev/null
+printf '%s\n' "$SMOKE_OUTPUT" | grep -E '^[^[:alnum:]]*GOOD_FELLOW_DRY_RUN_OK[^[:alnum:]]*$' >/dev/null
 printf '%s\n' "$SMOKE_OUTPUT" | grep -F 'done (status 0)' >/dev/null
 ```
 
-A `previous run still going ... skipping this tick` line is **not** a smoke-test pass,
-even though the lock path exits 0. Wait for that sweep to finish, then retry before
-reporting onboarding complete.
+A dry run never skips on a held lock: while a sweep is in flight it logs `dry run:
+lock held by N; checking without it` and must still print the sentinel. A `previous
+run still going ... skipping this tick` line means the runner predates that rule and
+is **not** a smoke-test pass; wait for that sweep to finish, then retry.
 
 Then report: agents the skills were installed for, gh account, gist status
 (found/created + id), which agent CLI the runner will use, the cron schedule, and
