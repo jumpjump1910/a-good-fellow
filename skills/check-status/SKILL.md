@@ -67,6 +67,7 @@ Classify each run by its final line:
 |---|---|
 | `done (status 0)` | clean run |
 | `previous run still going (holder N, Ns); skipping this tick` | normal only if a real run was in flight |
+| `dry run: lock held by N; checking without it` | a smoke test ran during a sweep; normal |
 | `ERROR: lock stuck for Ns ... reclaiming` | a leaked holder was cleaned up; the run then proceeded |
 | `ERROR: lock still held by leaked processes: PIDs; killing them` | the dead holder left a child that inherited the lock fd; it was killed and the run proceeded. Seen repeatedly, some child still starts without `9>&-` — regenerate the runner with `/onboard` |
 | `another runner is reclaiming the lock; skipping this tick` | two ticks overlapped during a reclaim; harmless once, worth a look if repeated |
