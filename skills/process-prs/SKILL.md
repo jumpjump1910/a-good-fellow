@@ -118,7 +118,9 @@ Advance only after `save blocked` succeeds. Handle exit 5 by recapturing and ret
 once, as §2B requires. If GitHub freshness cannot be verified, preserve the handoff
 and break; this path does not bypass snapshot or mutation gates.
 A blocked review is incomplete: never approve it, claim clean/waiting code coverage,
-or mark its actionable notifications read because it rotated past the cursor.
+or mark its actionable notifications read because it rotated past the cursor. An
+environment that exists only once a PR merges into its test-branch base is not such a
+prerequisite (Step 3).
 
 At a blocked row, apply the same HEAD/base/token freshness rules as any handoff. Probe
 only its still-missing prerequisite before recreating a worktree or rereading code.
@@ -591,6 +593,47 @@ a real review once). Cross-check the changed-file list against the GitHub PR Fil
 API; a file that appears only in a two-dot diff is base drift, not a PR change, and
 must not be reported as a finding.
 
+#### The base branch sets what the review owes
+
+**Into a test branch.** The base is `dev`, `develop`, `beta`, `pre`, `staging`, `test`,
+`qa`, or a branch the gist names as one — never `main`/`master` or `release/*`.
+Merging is how the change reaches the environment that tests it, so missing
+real-environment testing never withholds approval or makes the review incomplete: evidence only a deployed environment can give (live services, credentials,
+data, devices, manual QA) cannot exist before the merge. Run what can run — exact-HEAD
+CI and the targeted tests the local tooling supports — and list, as non-blocking risks,
+what to verify on the test environment after the merge. Nothing else relaxes:
+blocking findings, a concrete CI failure, unresolved concerns, and the Step 5 gates
+decide the verdict as usual.
+
+**Into `main`/`master` from a branch that collected earlier PRs.** For a promotion
+PR such as `dev → main`, the head commits were usually reviewed already, PR by PR, as
+they merged into the head branch. Before reviewing, list those PRs — merged into the
+head branch with their merge commit inside this range:
+
+```bash
+git -C <worktree> rev-list <base>..<head> > "$RANGE_FILE"   # exactly the three-dot range's commits
+gh pr list --repo "$OWNER/$REPO" --base "$HEAD_BRANCH" --state merged --limit 200 \
+  --json number,mergeCommit --jq '.[] | "\(.mergeCommit.oid) \(.number)"' |
+  while read -r oid n; do grep -qx "$oid" "$RANGE_FILE" && echo "$n"; done
+```
+
+`$HEAD_BRANCH` is the snapshot's `headRefName`, never PR text. When all 200 listed PRs
+fall inside the range, raise `--limit` until one falls outside it. None found means
+an ordinary PR: review it as usual.
+
+Otherwise read each earlier PR's complete conversation — reviews, inline threads and
+their replies, issue comments, and our own markers — before reading the diff, and add
+what was settled there to the suppression ledger with its PR link: a concern that was
+fixed, answered, or accepted with a stated reason, and each **Checked, no issue**
+conclusion with the HEAD it was made on. Understand why each choice was made. Do not
+raise a settled point again; reopen one only when something since invalidates its
+reasoning (a later commit, another PR in the range, a fact the discussion lacked), and
+then cite that discussion and say what changed. Spend the review on what no single
+earlier review could see: interactions between the merged PRs, commits in the range
+that arrived without a PR, merge and conflict resolutions, and readiness for the
+production branch (migrations, config, rollout order). Record the earlier PR numbers and
+their settled points in the payload's `ledger`, so a resumed tick does not reread them.
+
 The incremental range bounds what is reread line by line, not what is reasoned
 about. When the delta adds or changes shared state, a flag, a version, a retry, or an
 ordering—as a fix for a concurrency finding usually does—walk the whole mechanism
@@ -607,7 +650,8 @@ A clean verdict requires all of:
    concrete boundary/failure scenario checked for each behavior change;
 4. comparison with all prior concerns; and
 5. targeted tests or known exact-HEAD CI for the path. Runtime evidence that cannot be
-   obtained leaves the review incomplete, never clean.
+   obtained leaves the review incomplete, never clean — except evidence that only a
+   test branch's own environment can give, when that branch is the base (above).
 
 A `concern` verdict owes items 1–4 as well: a blocker does not end the review. Finish
 the coverage over the whole range so the author gets every blocker this HEAD has in
