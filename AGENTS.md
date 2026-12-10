@@ -35,7 +35,10 @@ Skills (each in `skills/<name>/SKILL.md`):
   a HEAD in one comment, grouped by the invariant they break; otherwise a concise,
   concrete rationale, with bare `LGTM` only for extremely simple changes; every
   completed review also lists what it checked and found sound, and later rounds
-  confirm or explicitly overturn those conclusions; fail closed on incomplete evidence or stale state,
+  confirm or explicitly overturn those conclusions; a PR into a test branch such as
+  `dev`/`beta`/`pre` is never held back for missing real-environment testing, and a
+  promotion PR such as `dev → main` first reads the earlier PRs merged into its head
+  so their settled discussions are not reopened; fail closed on incomplete evidence or stale state,
   approve only when clean and review was requested, leave a visible HEAD-bound
   waiting outcome when external gates block approval, and persist fair round-robin
   progress plus HEAD/state-bound handoffs across bounded runs).
