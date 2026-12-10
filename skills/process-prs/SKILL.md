@@ -611,15 +611,19 @@ they merged into the head branch. Before reviewing, list those PRs — merged in
 head branch with their merge commit inside this range:
 
 ```bash
-git -C <worktree> rev-list <base>..<head> > "$RANGE_FILE"   # exactly the three-dot range's commits
-gh pr list --repo "$OWNER/$REPO" --base "$HEAD_BRANCH" --state merged --limit 200 \
-  --json number,mergeCommit --jq '.[] | "\(.mergeCommit.oid) \(.number)"' |
-  while read -r oid n; do grep -qx "$oid" "$RANGE_FILE" && echo "$n"; done
+git -C <worktree> rev-list <base>..<head> > "$RANGE_FILE" &&   # the three-dot range's commits
+gh api -X GET --paginate "repos/$OWNER/$REPO/pulls" -f state=closed \
+  -f base="$HEAD_BRANCH" -f per_page=100 \
+  --jq '.[] | select(.merged_at) | "\(.merge_commit_sha) \(.number)"' > "$MERGED_FILE" &&
+while read -r oid n; do grep -qx "$oid" "$RANGE_FILE" && echo "$n"; done < "$MERGED_FILE"
 ```
 
-`$HEAD_BRANCH` is the snapshot's `headRefName`, never PR text. When all 200 listed PRs
-fall inside the range, raise `--limit` until one falls outside it. None found means
-an ordinary PR: review it as usual.
+`$HEAD_BRANCH` is the snapshot's `headRefName`, never PR text. The listing pages until
+GitHub's results are exhausted: list order says nothing about merge order, so an old PR
+merged late can sit on any page. A nonzero exit from `rev-list` or the listing means
+the history is unknown, not empty: the review stays incomplete under §1 and never falls
+back to an ordinary review. Only a complete listing with no match means an ordinary PR:
+review it as usual.
 
 Otherwise read each earlier PR's complete conversation — reviews, inline threads and
 their replies, issue comments, and our own markers — before reading the diff, and add
@@ -840,7 +844,7 @@ its handoff and use the partial/blocked row's cursor and no-receipt rules in §1
 
 Remove worktrees/private refs, prune, and delete every `PR_STATE`, `HANDOFF_PAYLOAD`,
 `SEARCH_INVENTORY_FILE`, `HANDOFF_INVENTORY_FILE`, `INVENTORY_FILE`, `ORDERED_FILE`,
-and `NOTIFICATIONS_FILE` before finishing.
+`RANGE_FILE`, `MERGED_FILE`, and `NOTIFICATIONS_FILE` before finishing.
 
 Report each attempted PR's outcome, links/SHA, no-reply notes posted, and clean-review
 evidence receipt where applicable. Tally cursor advances and no-receipt deferrals; if time stopped the loop,
