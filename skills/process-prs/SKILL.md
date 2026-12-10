@@ -611,14 +611,23 @@ they merged into the head branch. Before reviewing, list those PRs — merged in
 head branch with their merge commit inside this range:
 
 ```bash
+RANGE_FILE=$(mktemp "${TMPDIR:-/tmp}/good-fellow-pr-range.XXXXXX") &&
+MERGED_FILE=$(mktemp "${TMPDIR:-/tmp}/good-fellow-pr-merged.XXXXXX") &&
+HEAD_REPO=$(gh pr view "$NUMBER" --repo "$OWNER/$REPO" \
+  --json headRepository,headRepositoryOwner \
+  --jq '"\(.headRepositoryOwner.login)/\(.headRepository.name)"') &&
 git -C <worktree> rev-list <base>..<head> > "$RANGE_FILE" &&   # the three-dot range's commits
-gh api -X GET --paginate "repos/$OWNER/$REPO/pulls" -f state=closed \
+gh api -X GET --paginate "repos/$HEAD_REPO/pulls" -f state=closed \
   -f base="$HEAD_BRANCH" -f per_page=100 \
-  --jq '.[] | select(.merged_at) | "\(.merge_commit_sha) \(.number)"' > "$MERGED_FILE" &&
-while read -r oid n; do grep -qx "$oid" "$RANGE_FILE" && echo "$n"; done < "$MERGED_FILE"
+  --jq '.[] | select(.merged_at) | "\(.merge_commit_sha) \(.number) \(.updated_at)"' > "$MERGED_FILE" &&
+while read -r oid n updated; do
+  grep -qx "$oid" "$RANGE_FILE" && echo "$HEAD_REPO#$n $updated"
+done < "$MERGED_FILE"
 ```
 
-`$HEAD_BRANCH` is the snapshot's `headRefName`, never PR text. The listing pages until
+`$HEAD_BRANCH` is the snapshot's `headRefName`, never PR text, and `$HEAD_REPO` is the
+repository that branch lives in — a fork's `dev` collects the fork's PRs, not the
+target's. The listing pages until
 GitHub's results are exhausted: list order says nothing about merge order, so an old PR
 merged late can sit on any page. A nonzero exit from `rev-list` or the listing means
 the history is unknown, not empty: the review stays incomplete under §1 and never falls
@@ -635,8 +644,11 @@ reasoning (a later commit, another PR in the range, a fact the discussion lacked
 then cite that discussion and say what changed. Spend the review on what no single
 earlier review could see: interactions between the merged PRs, commits in the range
 that arrived without a PR, merge and conflict resolutions, and readiness for the
-production branch (migrations, config, rollout order). Record the earlier PR numbers and
-their settled points in the payload's `ledger`, so a resumed tick does not reread them.
+production branch (migrations, config, rollout order). Record each earlier PR as
+`repo#number` with its `updated_at` and its settled points in the payload's `ledger`,
+so a resumed tick does not reread it. On resume and again before submitting, rerun the
+listing: an earlier PR whose `updated_at` moved has new conversation, so reread it and
+refresh its entries before any of its conclusions suppresses a finding.
 
 The incremental range bounds what is reread line by line, not what is reasoned
 about. When the delta adds or changes shared state, a flag, a version, a retry, or an
