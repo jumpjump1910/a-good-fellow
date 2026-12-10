@@ -613,6 +613,7 @@ head branch with their merge commit inside this range:
 ```bash
 RANGE_FILE=$(mktemp "${TMPDIR:-/tmp}/good-fellow-pr-range.XXXXXX") &&
 MERGED_FILE=$(mktemp "${TMPDIR:-/tmp}/good-fellow-pr-merged.XXXXXX") &&
+HEAD_BRANCH=$(jq -r '.pullRequest.headRefName' "$PR_STATE") &&
 HEAD_REPO=$(gh pr view "$NUMBER" --repo "$OWNER/$REPO" \
   --json headRepository,headRepositoryOwner \
   --jq '"\(.headRepositoryOwner.login)/\(.headRepository.name)"') &&
@@ -620,19 +621,18 @@ git -C <worktree> rev-list <base>..<head> > "$RANGE_FILE" &&   # the three-dot r
 gh api -X GET --paginate "repos/$HEAD_REPO/pulls" -f state=closed \
   -f base="$HEAD_BRANCH" -f per_page=100 \
   --jq '.[] | select(.merged_at) | "\(.merge_commit_sha) \(.number) \(.updated_at)"' > "$MERGED_FILE" &&
-while read -r oid n updated; do
-  grep -qx "$oid" "$RANGE_FILE" && echo "$HEAD_REPO#$n $updated"
-done < "$MERGED_FILE"
+awk -v repo="$HEAD_REPO" 'NR == FNR { range[$1]; next }
+  $1 in range { print repo "#" $2, $3 }' "$RANGE_FILE" "$MERGED_FILE"
 ```
 
 `$HEAD_BRANCH` is the snapshot's `headRefName`, never PR text, and `$HEAD_REPO` is the
 repository that branch lives in — a fork's `dev` collects the fork's PRs, not the
-target's. The listing pages until
-GitHub's results are exhausted: list order says nothing about merge order, so an old PR
-merged late can sit on any page. A nonzero exit from `rev-list` or the listing means
-the history is unknown, not empty: the review stays incomplete under §1 and never falls
-back to an ordinary review. Only a complete listing with no match means an ordinary PR:
-review it as usual.
+target's. The listing pages until GitHub's results are exhausted: list order says
+nothing about merge order, so an old PR merged late can sit on any page. Any nonzero
+exit from the chain means the history is unknown, not empty (the final `awk` exits 0
+with or without matches): the review stays incomplete under §1 and never falls back to
+an ordinary review. Only a complete listing with no match means an ordinary PR: review
+it as usual.
 
 Otherwise read each earlier PR's complete conversation — reviews, inline threads and
 their replies, issue comments, and our own markers — before reading the diff, and add
