@@ -511,8 +511,10 @@ work, not the size of the table:
   index matches the query, that no function, cast, or leading-wildcard `LIKE` on the
   column defeats it, and that it is selective for the value queried; a rare status in a
   large table suits a partial index where the database has them.
-- Confirm with `EXPLAIN` on a local or test database when one is available, remembering
-  that a near-empty table shows a full scan regardless. Never run it against production.
+- Confirm with `EXPLAIN` on a local or test database when one is available, loaded with
+  representative data: on a near-empty table the planner may prefer a full scan even when
+  a usable index exists, so a scan there neither proves nor disproves the index. Never
+  run it against production.
   Without it, say the plan was read from the schema and not measured.
 - A new index slows every write to that table and can lock it while it builds. Do not add
   one just to keep a fast poll that should be slower or absent; when one is warranted,
