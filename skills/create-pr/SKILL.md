@@ -37,7 +37,9 @@ git branch --show-current
 Read the full branch diff, not just what is uncommitted: `git -C <worktree> diff
 "$FORK"` (committed increments plus working-tree edits) plus untracked files. Check
 for: debug leftovers, accidental file inclusions (lockfiles, secrets, editor junk),
-broken imports, logic errors. Fix what you find. If a secret is staged, stop and report — never push it.
+broken imports, logic errors, and recurring database queries that poll too often or
+without a usable index (conventions §8). Fix what you find. If a
+secret is staged, stop and report — never push it.
 
 ## 3. Commit
 
@@ -166,6 +168,8 @@ Body structure (language per gist / repo norms):
 - What & why — one short paragraph.
 - Key changes — brief bullet list.
 - How it was verified — tests run, or honest "not tested" note.
+- For a recurring database query: its interval, why that delay is acceptable, and the
+  index it uses (conventions §8).
 - `Fixes #<n>` when an issue number was given.
 - The visible signature line, then the marker line (conventions §4):
   `— good-fellow GitHub commit …<last 8 SHA characters>, <full model name and version>, instructions ~<word count> words (rev <fingerprint>)` followed by

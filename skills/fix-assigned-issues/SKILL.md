@@ -154,6 +154,9 @@ working tree (conventions §3).
 - Reproduce/understand the issue from the code, not just the issue text.
 - Keep the change minimal and in the codebase's existing style; reuse existing
   utilities rather than adding new ones.
+- Match the cost of the fix to the size of the problem. An issue about a few users' bad
+  data rarely justifies a new polling job; before adding or altering any recurring
+  database query, work through conventions §8.
 - Run the repo's tests (or at least those covering the touched area) when a test
   command is discoverable (CI config, package scripts, Makefile) and cheap to run. A
   fix with failing tests must not be shipped — fix it or post a `declined` comment

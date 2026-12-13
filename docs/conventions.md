@@ -475,3 +475,59 @@ activity from anyone else. A notice is not an answer, a no-reply note, or covera
 (§5): the first run with enough memory handles the item as if the notice were not
 there. It changes no read, receipt, queue, or handoff state. The pass itself writes none of that state and
 creates no clone or worktree.
+
+## 8. Recurring database work
+
+Applies whenever a change adds or alters a cron job, timer, worker loop, or client poll
+that queries a database, whether a skill is writing that change or reviewing it. The
+failure to prevent: a few users hit a payment error, and the "fix" scans the whole
+orders table every 10 seconds forever. The cost is paid on every tick by every user of
+that database, while the problem it solves turns up a few times a week.
+
+**Does it need to poll at all?** Take the first of these that solves the problem:
+
+1. fix the cause, so the bad rows stop appearing;
+2. handle it where it happens: on the write or error path, on the event or webhook that
+   already arrives, or when the affected user next loads that record;
+3. repair the existing bad rows once, with a bounded one-off job;
+4. a periodic job, only when new cases will keep appearing and nothing above sees them.
+
+**How often?** Derive the interval from how late the result may be, not from a default or
+a neighbouring job. Ask who is waiting and what breaks if it runs an hour later. Rarely
+used features, sporadic data errors, reconciliation, cleanup, and statistics usually
+belong at hourly or daily; an interval in seconds needs someone actively waiting on the
+result, and then should poll only that user's or job's own rows and stop when it is
+done. Count the real rate: a timer started in every replica, worker, or open browser tab
+multiplies it. A run must not start while the previous one is still going.
+
+**What does each run read?** The cost of a run should follow the number of rows needing
+work, not the size of the table:
+
+- Filter in the query on the state and a time window or cursor, with a `LIMIT` per batch.
+  Never load the table and filter in application code. A `LIMIT` alone does not bound the
+  scan: when few rows match, the database still reads everything to find them.
+- Find the index that serves the filter and the sort in the schema or migrations, and
+  name it. A column being indexed is not enough. Check that its position in a composite
+  index matches the query, that no function, cast, or leading-wildcard `LIKE` on the
+  column defeats it, and that it is selective for the value queried; a rare status in a
+  large table suits a partial index where the database has them.
+- Confirm with `EXPLAIN` on a local or test database when one is available, remembering
+  that a near-empty table shows a full scan regardless. Never run it against production.
+  Without it, say the plan was read from the schema and not measured.
+- A new index slows every write to that table and can lock it while it builds. Do not add
+  one just to keep a fast poll that should be slower or absent; when one is warranted,
+  use the database's online build where it exists.
+- Give rows that keep failing a retry limit or backoff, so they leave the scan.
+
+State the interval, why that delay is acceptable, and the index used: in the PR body
+when writing the change, in the review's findings or **Checked, no issue** list when
+reviewing it.
+
+**Severity in a review.** Blocking: a repeated query that scans, without a usable index or
+bound, a table that grows with users or traffic, at an interval its purpose does not
+need. Give the interval, the query's file:line, and the missing index or bound as the
+failing scenario, and name the cheaper design. Non-blocking: an interval merely shorter
+than needed on an indexed, bounded query, or a full scan of a table that stays small.
+When table size or indexes cannot be determined from the repository, report it as a risk
+and say what to check. Existing polls the change does not touch are not findings against
+it.

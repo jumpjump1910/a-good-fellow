@@ -47,6 +47,10 @@ Skills (each in `skills/<name>/SKILL.md`):
 - `sync-instructions` — pull the instruction gist to the local cache, or edit and
   push it back; diffs before overwriting either side.
 
+Any change that adds or alters a recurring database query, written or reviewed, follows
+conventions §8: poll only when nothing cheaper works, at an interval the purpose needs,
+through an index.
+
 Only `onboard` and `sync-instructions` change the user's instructions or machine
 setup; `check-status` never changes anything without asking.
 
