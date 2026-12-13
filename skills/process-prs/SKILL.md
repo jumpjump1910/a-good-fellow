@@ -293,6 +293,9 @@ own window, and the review becomes one round per interleaving. When the same inv
 comes back a second time on this PR, stop patching and rework the mechanism so it
 holds by construction, carried across ticks as "Fixes larger than one tick" describes.
 
+A fix that would add or alter a recurring database query follows conventions §8: a
+handful of bad rows is not a reason to scan a table every few seconds.
+
 ### Fixes that cannot land on the head branch
 
 A PR whose head is a shared integration branch — a release/promotion PR such as
@@ -677,7 +680,8 @@ save `reviewing` with the findings so far and continue next tick—never publish
 partial concern.
 
 Two tiers of findings, both in scope. Blocking findings are critical correctness,
-data, security, compatibility, or concurrency issues; only these (plus unresolved
+data, security, compatibility, or concurrency issues, and recurring database load that
+conventions §8 rates blocking; only these (plus unresolved
 concerns already on the ledger) decide `concern`/`waiting` versus `clean`. Every
 review also applies the gist's review standards—whether the change is the simplest
 route to its goal, reuse over new copies, duplication and per-request waste, and the
@@ -691,7 +695,10 @@ silently. Summaries and style nits stay out (the Step 5 **Checked, no issue** li
 reviewable evidence, not a summary). A publishable finding must be absent from
 the ledger, except the non-convergence escalation below.
 
-Two checks are always part of that scope. When the PR fixes a defect pattern at
+Three checks are always part of that scope. When the PR adds or alters a cron job,
+timer, worker loop, or client poll that queries a database, judge whether it needs to
+poll, its interval, and its index use against conventions §8, which also sets when the
+finding blocks. When the PR fixes a defect pattern at
 some call sites, search the repository for the same pattern and state whether
 unfixed sites remain (each one proved equivalent under the analogy rule below);
 describing the fix as complete without that search is an unproved claim. When the PR
