@@ -98,8 +98,17 @@ fi
 
 if [ "${1:-}" = api ] && [ "${2:-}" = graphql ]; then
   if [ "${STUB_MODE:-waiting}" = overflow ]; then
-    printf 'gh: reviews exceed 100\n' >&2
+    printf 'gh: issue comments exceed 100\n' >&2
     exit 1
+  fi
+  if [ "${STUB_MODE:-waiting}" = paged ]; then
+    # Two further review pages: each query must carry every page found so far.
+    case "$*" in
+      *@REVIEW_PAGES@*) printf 'page placeholder was sent to GitHub\n' >&2; exit 64 ;;
+      *'reviewPage0001: reviews(first:100,after:"Y3Vy+/1=")'*'reviewPage0002: reviews(first:100,after:"Y3Vy+/2=")'*) ;;
+      *'reviewPage0001: reviews(first:100,after:"Y3Vy+/1=")'*) printf 'error: more reviews after Y3Vy+/2=\n' >&2; exit 1 ;;
+      *) printf 'error: more reviews after Y3Vy+/1=\n' >&2; exit 1 ;;
+    esac
   fi
   count=0
   [ ! -f "$STUB_COUNT_FILE" ] || count=$(cat "$STUB_COUNT_FILE")
@@ -440,6 +449,13 @@ set -e
 assert_eq "$overflow_status" 7
 grep -F 'bounded snapshot capacity' "$TEMP_ROOT/overflow.err" >/dev/null ||
   fail 'overflow was not reported distinctly'
+
+# More than 100 reviews is not an overflow: the guard adds pages until it has all.
+export STUB_MODE=paged
+"$GUARD" snapshot owner repo 1 > "$TEMP_ROOT/paged.snapshot" 2> "$TEMP_ROOT/paged.err" ||
+  fail 'a PR with several review pages was not captured'
+"$GUARD" head "$TEMP_ROOT/paged.snapshot" >/dev/null
+[ ! -s "$TEMP_ROOT/paged.err" ] || fail 'review paging leaked its retry errors'
 export STUB_MODE=waiting
 
 # Duplicate reviewing handoffs self-heal: the newest file wins, the older one

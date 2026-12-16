@@ -423,8 +423,14 @@ fall back to a smaller query. Read its full ledger before any decision, through
 as digests of filtered captures that deliberately strip the authenticated user's own
 marker reviews/comments, so posting a marker does not invalidate its own token.
 
+Any number of reviews can be captured. The tokens and submission gates cover all of
+them, while the ledger carries only the newest 100 so a long PR stays readable;
+`olderReviewsOmitted` then gives how many older ones it leaves out. That is a complete
+capture, not a reason to defer or skip. Say in the review that the older rounds were
+not reread, and fetch a single older review only when a newer item depends on it.
+
 `snapshot` exit 7 means the PR durably exceeds a bounded connection (over 100
-reviews, comments, threads, or events) and can never be safely captured: it is not
+comments, threads, checks, or events) and can never be safely captured: it is not
 a transient failure, so do not hold the queue for it. Finalize the row as
 `snapshot-overflow` with no receipt and no write, advance the cursor, and report the
 skipped PR so repeated overflows stay visible; every other capture failure defers
