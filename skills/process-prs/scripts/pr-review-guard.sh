@@ -391,14 +391,14 @@ else
       # Keep the 100 reviews active most recently (an edit counts), plus any older
       # one that still matters: made on this HEAD, or still requesting changes.
       ($full.pullRequest.reviews | sort_by([.submittedAt, .lastEditedAt] | max)) as $byActivity |
-      ([
-        $byActivity[:-100][] |
-        select(.commit != $pr.headRefOid and .state != "CHANGES_REQUESTED") | .id
-      ]) as $omitted |
-      if ($omitted | length) == 0 then $full
+      ($byActivity[-100:] + [
+        $byActivity[:-100][] | select(.commit == $pr.headRefOid or .state == "CHANGES_REQUESTED")
+      ]) as $kept |
+      (($byActivity | length) - ($kept | length)) as $omitted |
+      if $omitted == 0 then $full
       else $full
-        | .pullRequest.reviews |= map(select(.id as $id | $omitted | index([$id]) | not))
-        | .pullRequest.olderReviewsOmitted = ($omitted | length)
+        | .pullRequest.reviews = ($kept | sort_by(.id))
+        | .pullRequest.olderReviewsOmitted = $omitted
       end
     ),
     $legacy_external,

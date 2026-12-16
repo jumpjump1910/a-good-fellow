@@ -458,6 +458,70 @@ export STUB_MODE=paged
 [ ! -s "$TEMP_ROOT/paged.err" ] || fail 'review paging leaked its retry errors'
 export STUB_MODE=waiting
 
+# Run the guard's real filter over a two-page response: 130 reviews, where the 30
+# older ones include one on HEAD, one requesting changes, and one edited recently.
+if command -v jq >/dev/null 2>&1; then
+  filter_bin="$TEMP_ROOT/filter-bin"
+  mkdir -p "$filter_bin"
+  cat > "$filter_bin/gh" <<'FILTER_STUB'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+while [ "$#" -gt 0 ]; do
+  [ "$1" != --paginate ] || { printf 'CUR1\n'; exit 0; }
+  [ "$1" != --jq ] || filter=$2
+  case "$1" in query=*reviewPage0001*) paged=true ;; esac
+  shift
+done
+jq -n --argjson paged "${paged:-false}" --arg edit "$FIXTURE_EDIT" --arg end "$FIXTURE_END" '
+  def oid($c): $c * 40;
+  def none: {totalCount: 0, pageInfo: {hasNextPage: false}, nodes: []};
+  [range(1; 131) | {
+    id: "R\(1000 + .)", author: {login: "peer"}, isMinimized: false, updatedAt: null,
+    state: (if . == 6 then "CHANGES_REQUESTED" else "COMMENTED" end),
+    submittedAt: "2026-01-01T00:\(100 + (. / 60 | floor) | tostring[1:]):\(100 + . % 60 | tostring[1:])Z",
+    lastEditedAt: (if . == 7 then "2026-02-01T00:00:00Z" else null end),
+    body: (if . == 1 then $edit else "b" end),
+    commit: {oid: (if . == 5 then oid("a") else oid("c") end)}
+  }] as $all |
+  {data: {viewer: {login: "me"}, repository: {nameWithOwner: "o/r", pullRequest: ({
+    id: "PR", number: 1, state: "OPEN", isDraft: false, title: "t", body: "", author: {login: "dev"},
+    createdAt: "2026-01-01T00:00:00Z", updatedAt: null, lastEditedAt: null,
+    baseRefName: "main", baseRefOid: oid("b"), headRefName: "h", headRefOid: oid("a"),
+    mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: null, potentialMergeCommit: null,
+    commits: {nodes: [{commit: {oid: oid("a"), committedDate: null, statusCheckRollup: null}}]},
+    assignees: none, reviewRequests: none, comments: none, reviewThreads: none,
+    dismissalEvents: none, requestEvents: none,
+    reviews: {pageInfo: {hasNextPage: true, endCursor: $end}, nodes: $all[:100]}
+  } + if $paged then
+    {reviewPage0001: {pageInfo: {hasNextPage: false, endCursor: "CUR2"}, nodes: $all[100:]}}
+  else {} end)}}}' | jq -rc "$filter"
+FILTER_STUB
+  chmod +x "$filter_bin/gh"
+  filter_snapshot() {
+    FIXTURE_EDIT=$1 FIXTURE_END=$2 PATH="$filter_bin:$PATH" "$GUARD" snapshot owner repo 1
+  }
+  filter_snapshot first CUR1 > "$TEMP_ROOT/filter.snapshot" || fail 'filter rejected a paged response'
+  "$GUARD" ledger "$TEMP_ROOT/filter.snapshot" > "$TEMP_ROOT/filter.ledger"
+  assert_eq "$(jq -c '.pullRequest | [(.reviews | length), .olderReviewsOmitted]' "$TEMP_ROOT/filter.ledger")" '[102,28]'
+  # 5 is on HEAD, 6 requests changes, 7 was edited; 31 loses its place to 7.
+  assert_eq "$(jq -c '[.pullRequest.reviews[:4][].id]' "$TEMP_ROOT/filter.ledger")" '["R1005","R1006","R1007","R1032"]'
+  # Review 1 is omitted from the ledger, yet changing it must change the token.
+  filter_snapshot second CUR1 > "$TEMP_ROOT/filter-edited.snapshot"
+  cmp -s <("$GUARD" ledger "$TEMP_ROOT/filter.snapshot") <("$GUARD" ledger "$TEMP_ROOT/filter-edited.snapshot") ||
+    fail 'the edited review was expected to be omitted'
+  [ "$("$GUARD" token "$TEMP_ROOT/filter.snapshot")" != "$("$GUARD" token "$TEMP_ROOT/filter-edited.snapshot")" ] ||
+    fail 'the token ignored a review outside the ledger'
+  set +e
+  filter_snapshot first MOVED > /dev/null 2> "$TEMP_ROOT/filter-moved.err"
+  moved_status=$?
+  set -e
+  assert_eq "$moved_status" 75
+  grep -F 'reviews changed while snapshotting' "$TEMP_ROOT/filter-moved.err" >/dev/null ||
+    fail 'a moved page boundary failed for the wrong reason'
+else
+  printf 'runtime state tests: jq not found; skipped the review filter checks\n' >&2
+fi
+
 # Duplicate reviewing handoffs self-heal: the newest file wins, the older one
 # is deleted with a warning, and the sweep keeps running.
 dup_state="$TEMP_ROOT/dup-reviewing"

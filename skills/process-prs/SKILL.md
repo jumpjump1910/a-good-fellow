@@ -583,7 +583,9 @@ the status-code case above requires.
 Build a suppression ledger of every prior concern, including resolved review bodies
 and inline replies; deduplicate by root cause. Add every prior **Checked, no issue**
 conclusion from the viewer's own marker reviews (Step 5), each with the HEAD it was
-made on. When the delta since that HEAD touches neither the area nor the state,
+made on. Both cover the reviews in the ledger; rounds counted in `olderReviewsOmitted`
+are deliberately not reread, so never claim that they raised or cleared something.
+When the delta since that HEAD touches neither the area nor the state,
 callers, or invariant it depends on, the conclusion stands: say so in this round's
 section instead of reviewing it from scratch. When it did change, recheck it. A new
 blocking finding in an area an earlier round cleared must say that it overturns that
