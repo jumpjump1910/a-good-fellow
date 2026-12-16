@@ -423,8 +423,16 @@ fall back to a smaller query. Read its full ledger before any decision, through
 as digests of filtered captures that deliberately strip the authenticated user's own
 marker reviews/comments, so posting a marker does not invalidate its own token.
 
+Any number of reviews can be captured. The tokens and submission gates cover all of
+them, while the ledger keeps a long PR readable: it carries the 100 most recently
+submitted or edited reviews, plus every older one made on the current HEAD or still
+requesting changes. `olderReviewsOmitted` counts the rest. That is a complete capture,
+not a reason to defer or skip. Say in the review that those older rounds were not
+reread, and fetch an omitted review by ID whenever a `changed:` line names it or a
+newer item depends on it.
+
 `snapshot` exit 7 means the PR durably exceeds a bounded connection (over 100
-reviews, comments, threads, or events) and can never be safely captured: it is not
+comments, threads, checks, or events) and can never be safely captured: it is not
 a transient failure, so do not hold the queue for it. Finalize the row as
 `snapshot-overflow` with no receipt and no write, advance the cursor, and report the
 skipped PR so repeated overflows stay visible; every other capture failure defers
@@ -575,7 +583,9 @@ the status-code case above requires.
 Build a suppression ledger of every prior concern, including resolved review bodies
 and inline replies; deduplicate by root cause. Add every prior **Checked, no issue**
 conclusion from the viewer's own marker reviews (Step 5), each with the HEAD it was
-made on. When the delta since that HEAD touches neither the area nor the state,
+made on. Both cover the reviews in the ledger; rounds counted in `olderReviewsOmitted`
+are deliberately not reread, so never claim that they raised or cleared something.
+When the delta since that HEAD touches neither the area nor the state,
 callers, or invariant it depends on, the conclusion stands: say so in this round's
 section instead of reviewing it from scratch. When it did change, recheck it. A new
 blocking finding in an area an earlier round cleared must say that it overturns that

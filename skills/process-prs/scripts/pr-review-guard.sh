@@ -113,10 +113,8 @@ QUERY='query($o:String!,$r:String!,$n:Int!){
           ... on Team{slug organization{login}}
         }}
       }
-      reviews(first:100){
-        totalCount pageInfo{hasNextPage}
-        nodes{id author{login} state submittedAt updatedAt lastEditedAt isMinimized body commit{oid}}
-      }
+      reviews(first:100){...ReviewPage}
+      @REVIEW_PAGES@
       comments(first:100){
         totalCount pageInfo{hasNextPage}
         nodes{id author{login} createdAt updatedAt lastEditedAt isMinimized body
@@ -150,12 +148,29 @@ QUERY='query($o:String!,$r:String!,$n:Int!){
       }
     }
   }
+}
+fragment ReviewPage on PullRequestReviewConnection{
+  pageInfo{hasNextPage endCursor}
+  nodes{id author{login} state submittedAt updatedAt lastEditedAt isMinimized body commit{oid}}
+}'
+
+# Reviews are the one connection without a size limit. When more than 100 exist,
+# FILTER fails with MORE_REVIEWS; snapshot_state then lists the page cursors and
+# repeats the query with every page in it, so the capture is still one response.
+# The tokens and approval predicates cover every review. Only the ledger is cut, to
+# bound how much a reviewer has to read: cutting the token input too would let each
+# new marker push an old review out and invalidate its own token.
+MORE_REVIEWS='more than one page of reviews'
+REVIEW_CURSORS_QUERY='query($o:String!,$r:String!,$n:Int!,$endCursor:String){
+  repository(owner:$o,name:$r){pullRequest(number:$n){
+    reviews(first:100,after:$endCursor){pageInfo{hasNextPage endCursor}}
+  }}
 }'
 
 # gh embeds gojq, so this adds no external jq dependency. The first five lines
 # are fixed metadata, lines six through eight are machine approval predicates, line
 # nine is the stable external-state token (a sha-256 digest), line ten is the
-# complete review ledger, line eleven is the pre-stable-token digest accepted
+# review ledger, line eleven is the pre-stable-token digest accepted
 # only for migration, and line twelve is the external item index: one
 # `kind|id|author|created|updated` entry per stable conversation item, so a token
 # mismatch can name exactly which comment/review/thread changed instead of leaving
@@ -168,19 +183,21 @@ QUERY='query($o:String!,$r:String!,$n:Int!){
 # good-fellow:v1 marker reviews/comments so posting a marker does not invalidate
 # its own token; snapshot_state hashes those filtered captures before writing the
 # file, so only the digests exist on lines nine/eleven and the sole readable PR
-# JSON is the complete ledger on line ten (the `ledger` subcommand). The index
+# JSON is the ledger on line ten (the `ledger` subcommand). The index
 # covers the same filtered items as the token, so the viewer's own marker posts
 # never appear as changes.
 FILTER='
 .data.viewer.login as $viewer |
 .data.repository as $repo |
-$repo.pullRequest as $pr |
+($repo.pullRequest | if . == null then [] else
+  [.reviews, (to_entries[] | select(.key | startswith("reviewPage")) | .value)]
+end) as $reviewPages |
+($repo.pullRequest | if . == null then . else .reviews.nodes = [$reviewPages[].nodes[]] end) as $pr |
 if $pr == null then error("pull request not found")
 elif $pr.state != "OPEN" then error("pull request is not open")
 elif $pr.isDraft then error("pull request is a draft")
 elif $pr.assignees.pageInfo.hasNextPage then error("assignees exceed 100")
 elif $pr.reviewRequests.pageInfo.hasNextPage then error("review requests exceed 100")
-elif $pr.reviews.pageInfo.hasNextPage then error("reviews exceed 100")
 elif $pr.comments.pageInfo.hasNextPage then error("issue comments exceed 100")
 elif $pr.reviewThreads.pageInfo.hasNextPage then error("review threads exceed 100")
 elif ([ $pr.reviewThreads.nodes[] | select(.comments.pageInfo.hasNextPage) ] | length) > 0 then error("a review thread exceeds 100 comments")
@@ -189,6 +206,8 @@ elif $pr.requestEvents.pageInfo.hasNextPage then error("review request events ex
 elif (($pr.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.hasNextPage // false)) then error("check contexts exceed 100")
 elif (($pr.potentialMergeCommit.statusCheckRollup.contexts.pageInfo.hasNextPage // false)) then error("merge-commit check contexts exceed 100")
 elif (($pr.potentialMergeCommit.parents.pageInfo.hasNextPage // false)) then error("test-merge commit has more than two parents")
+elif $reviewPages[-1].pageInfo.hasNextPage then error("'"$MORE_REVIEWS"'")
+elif ([$reviewPages[:-1][].pageInfo.endCursor] | join(" ")) != "@REVIEW_CURSORS@" then error("reviews changed while snapshotting")
 elif $pr.commits.nodes[0].commit.oid != $pr.headRefOid then error("head commit changed while snapshotting")
 else
   ({
@@ -368,7 +387,20 @@ else
       ($lastDismissal == "" or $lastApproval > $lastDismissal)
     ),
     $external,
-    $full,
+    (
+      # Keep the 100 reviews active most recently (an edit counts), plus any older
+      # one that still matters: made on this HEAD, or still requesting changes.
+      ($full.pullRequest.reviews | sort_by([.submittedAt, .lastEditedAt] | max)) as $byActivity |
+      ($byActivity[-100:] + [
+        $byActivity[:-100][] | select(.commit == $pr.headRefOid or .state == "CHANGES_REQUESTED")
+      ]) as $kept |
+      (($byActivity | length) - ($kept | length)) as $omitted |
+      if $omitted == 0 then $full
+      else $full
+        | .pullRequest.reviews = ($kept | sort_by(.id))
+        | .pullRequest.olderReviewsOmitted = $omitted
+      end
+    ),
     $legacy_external,
     (
       $pr.mergeable == "MERGEABLE" and
@@ -418,18 +450,38 @@ else
   ] | .[])
 end'
 
+query_pull_request() {
+  gh api graphql -f query="${QUERY/@REVIEW_PAGES@/$4}" -f o="$1" -f r="$2" -F n="$3" \
+    --jq "${FILTER/@REVIEW_CURSORS@/$5}" > "$SNAPSHOT_CORE_TEMP" 2> "$SNAPSHOT_ERR_TEMP"
+}
+
 snapshot_state() {
   local owner=$1 repo=$2 number=$3 lines head base strict_clean fallback_eligible pairs
   local rest pair suite_id run_id run_filter run_record got_run got_suite event run_status conclusion run_head association_count
   local qualifying_count=0 qualifying_clean=true ci_clean=false
+  local review_pages='' page_count=0 query_status=0 cursors cursor
 
   [ -z "$SNAPSHOT_CORE_TEMP" ] || rm -f "$SNAPSHOT_CORE_TEMP"
   umask 077
   SNAPSHOT_CORE_TEMP=$(mktemp "${TMPDIR:-/tmp}/good-fellow-pr-core.XXXXXX")
   SNAPSHOT_ERR_TEMP=$(mktemp "${TMPDIR:-/tmp}/good-fellow-pr-core-err.XXXXXX")
-  if gh api graphql -f query="$QUERY" -f o="$owner" -f r="$repo" -F n="$number" --jq "$FILTER" > "$SNAPSHOT_CORE_TEMP" 2> "$SNAPSHOT_ERR_TEMP"; then
-    cat "$SNAPSHOT_ERR_TEMP" >&2
-  else
+  query_pull_request "$owner" "$repo" "$number" '' '' || query_status=$?
+  if [ "$query_status" -ne 0 ] && grep -qF "$MORE_REVIEWS" "$SNAPSHOT_ERR_TEMP"; then
+    if ! cursors=$(gh api graphql --paginate -f query="$REVIEW_CURSORS_QUERY" -f o="$owner" -f r="$repo" -F n="$number" \
+      --jq '.data.repository.pullRequest.reviews.pageInfo | select(.hasNextPage) | .endCursor'); then
+      printf 'pr-review-guard: unable to list review pages\n' >&2
+      return 75
+    fi
+    for cursor in $cursors; do
+      case "$cursor" in *[!A-Za-z0-9+/=_:-]*) die 'invalid review page cursor' ;; esac
+      page_count=$((page_count + 1))
+      # Zero-padded because the filter reads the pages in key order.
+      review_pages="$review_pages $(printf 'reviewPage%04d' "$page_count"): reviews(first:100,after:\"$cursor\"){...ReviewPage}"
+    done
+    query_status=0
+    query_pull_request "$owner" "$repo" "$number" "$review_pages" "$(printf '%s' "$cursors" | tr '\n' ' ')" || query_status=$?
+  fi
+  if [ "$query_status" -ne 0 ]; then
     cat "$SNAPSHOT_ERR_TEMP" >&2
     # Overflowing a bounded connection is a durable property of the PR, not a
     # transient failure: report it distinctly (exit 7) so the queue can advance
@@ -441,6 +493,7 @@ snapshot_state() {
     printf 'pr-review-guard: unable to capture pull request state\n' >&2
     return 75
   fi
+  cat "$SNAPSHOT_ERR_TEMP" >&2
 
   lines=$(wc -l < "$SNAPSHOT_CORE_TEMP" | tr -d ' ')
   [ "$lines" -eq 15 ] || die "internal snapshot must contain exactly 15 lines, found $lines"
@@ -512,7 +565,7 @@ snapshot_state() {
 
   # Emit the 13-line snapshot. The filtered token inputs on internal lines 9/11
   # are reduced to their sha-256 digests here so the only readable PR JSON in
-  # the file is the complete ledger on line 10 — a consumer can no longer grab
+  # the file is the ledger on line 10 — a consumer can no longer grab
   # a filtered capture by mistake. Internal lines 12/13 feed only the CI
   # fallback above; internal lines 14/15 become the item index and unseen list
   # on lines 12/13.
@@ -587,8 +640,9 @@ snapshot_legacy_token() {
 }
 
 snapshot_ledger() {
-  # The complete, unfiltered review ledger. This is the only capture safe for
-  # idempotence and marker checks; lines 9/11 strip the viewer's own markers.
+  # The unfiltered review ledger, complete except for the older reviews counted in
+  # olderReviewsOmitted. This is the only capture safe for idempotence and marker checks; lines
+  # 9/11 strip the viewer's own markers.
   snapshot_line "$1" 10
 }
 
