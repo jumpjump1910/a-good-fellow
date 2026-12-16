@@ -424,10 +424,12 @@ as digests of filtered captures that deliberately strip the authenticated user's
 marker reviews/comments, so posting a marker does not invalidate its own token.
 
 Any number of reviews can be captured. The tokens and submission gates cover all of
-them, while the ledger carries only the newest 100 so a long PR stays readable;
-`olderReviewsOmitted` then gives how many older ones it leaves out. That is a complete
-capture, not a reason to defer or skip. Say in the review that the older rounds were
-not reread, and fetch a single older review only when a newer item depends on it.
+them, while the ledger keeps a long PR readable: it carries the 100 most recently
+submitted or edited reviews, plus every older one made on the current HEAD or still
+requesting changes. `olderReviewsOmitted` counts the rest. That is a complete capture,
+not a reason to defer or skip. Say in the review that those older rounds were not
+reread, and fetch an omitted review by ID whenever a `changed:` line names it or a
+newer item depends on it.
 
 `snapshot` exit 7 means the PR durably exceeds a bounded connection (over 100
 comments, threads, checks, or events) and can never be safely captured: it is not

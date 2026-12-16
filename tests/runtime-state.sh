@@ -102,12 +102,12 @@ if [ "${1:-}" = api ] && [ "${2:-}" = graphql ]; then
     exit 1
   fi
   if [ "${STUB_MODE:-waiting}" = paged ]; then
-    # Two further review pages: each query must carry every page found so far.
+    # Two further review pages, which the repeated query must carry in order.
     case "$*" in
-      *@REVIEW_PAGES@*) printf 'page placeholder was sent to GitHub\n' >&2; exit 64 ;;
-      *'reviewPage0001: reviews(first:100,after:"Y3Vy+/1=")'*'reviewPage0002: reviews(first:100,after:"Y3Vy+/2=")'*) ;;
-      *'reviewPage0001: reviews(first:100,after:"Y3Vy+/1=")'*) printf 'error: more reviews after Y3Vy+/2=\n' >&2; exit 1 ;;
-      *) printf 'error: more reviews after Y3Vy+/1=\n' >&2; exit 1 ;;
+      *@REVIEW_*@*) printf 'a placeholder was sent to GitHub\n' >&2; exit 64 ;;
+      *--paginate*) printf 'Y3Vy+/1=\nY3Vy+/2=\n'; exit 0 ;;
+      *'reviewPage0001: reviews(first:100,after:"Y3Vy+/1=")'*'reviewPage0002: reviews(first:100,after:"Y3Vy+/2=")'*'!= "Y3Vy+/1= Y3Vy+/2="'*) ;;
+      *) printf 'error: more than one page of reviews\n' >&2; exit 1 ;;
     esac
   fi
   count=0
