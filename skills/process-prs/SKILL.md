@@ -276,7 +276,21 @@ THREADS_CLEAN=$("$GUARD" threads-clean "$PR_STATE")
 | any | unresolved thread or latest feedback not ours | deep feedback work |
 | `CI_CLEAN=false` without any of the above (CI pending, expected, or unknown; `mergeable` still `UNKNOWN`) | — | finalize `ci-waiting` |
 
-Every row that calls for deep work applies; handle them together.
+Every row that calls for deep work applies. A conflict goes first and is pushed on its
+own; then recapture and take the remaining rows from the new HEAD, since the merge can
+change what CI and the feedback say. On a release PR, the conflict's own fix PR takes
+the place of that push.
+
+**The head may live in a fork.** Before deep work, resolve `HEAD_REPO` as §2B does. When
+it is not `$OWNER/$REPO`, take the checkout of `$HEAD_REPO` (conventions §3), so that
+`origin`, every push, and any fix PR below mean the repository that owns the head
+branch; pushing that branch name to the target repository would leave the PR unchanged
+and could advance an unrelated branch. `pull/<N>/head` and the PR's base exist only in
+the target: fetch those two from `$TARGET_URL`, here and below.
+
+```bash
+TARGET_URL="https://github.com/$OWNER/$REPO.git"
+```
 
 For a concrete CI failure, inspect the failing job/log and its relationship to the
 diff. `gh run view --log-failed` comes back empty for older or archived runs; when it
@@ -311,7 +325,7 @@ In the detached worktree at the snapshot HEAD, with `BASE_BRANCH` set to the led
 `baseRefName`:
 
 ```bash
-git -C ~/<repo> fetch origin "$BASE_BRANCH:refs/good-fellow/base/$BASE_BRANCH" --force
+git -C <worktree> fetch "$TARGET_URL" "$BASE_BRANCH:refs/good-fellow/base/$BASE_BRANCH" --force
 BASE_TIP=$(git -C <worktree> rev-parse "refs/good-fellow/base/$BASE_BRANCH")
 FORK=$(git -C <worktree> merge-base HEAD "$BASE_TIP")
 git -C <worktree> -c user.name="$GF_NAME" -c user.email="$GF_MAIL" \
@@ -333,21 +347,44 @@ If the merge applies without conflicts, abort it and recapture: the snapshot was
    signature. Then read `git diff "$BASE_TIP"` against the PR's earlier diff
    (`git diff "$FORK" <snapshot HEAD>`): apart from the resolutions, it must show this
    PR's change and nothing else, so nothing the base gained was dropped.
-3. Run the repository's checks for the paths both sides touched, commit the merge with
-   `commit -F <message-file>`, and make any CI or feedback fix on top of it. Push
-   once, then comment with the merge SHA, the conflicting paths, and how each was
-   resolved.
+3. Run the repository's checks for the paths both sides touched. Only then commit the
+   merge with `commit -F <message-file>`, push it, and comment with the merge SHA, the
+   conflicting paths, and how each was resolved. Until then it stays uncommitted.
+
+At the 90-second checkpoint, save an unfinished merge as its whole result against the
+base, which also carries corrections to files git merged by itself:
+
+```bash
+git -C <worktree> add -A
+git -C <worktree> diff --cached --binary "$BASE_TIP" > "$MERGE_PATCH"
+```
+
+Record `BASE_TIP`, that patch, and the paths that still hold conflict markers (staging
+hides them from git). To resume, recreate the worktree at the snapshot HEAD (for a
+release PR, at the recorded head-branch tip), then:
+
+```bash
+git -C <worktree> merge --no-commit --no-ff "$BASE_TIP"        # exit 1 is expected
+git -C <worktree> read-tree --reset -u "$BASE_TIP"             # keeps the merge in progress
+[ ! -s "$MERGE_PATCH" ] || git -C <worktree> apply --index "$MERGE_PATCH"
+```
 
 Some conflicts are the user's to decide: the two sides want incompatible behavior and
 the code, tests, commits, and PR discussions do not say which one wins. Do not guess
-and do not push a partial resolution. Run `merge --abort`, still ship any CI or feedback
-fix on the unmerged HEAD, and post one comment that names each such path, what each
-side wants, what hangs on the choice, and the option you recommend. End it with the
-visible signature and `<!-- good-fellow:v1 action=conflict-decision head=<HEAD> -->`,
-where `<HEAD>` is the PR's HEAD after any such push. While that HEAD is unchanged and
-nobody has answered, the conflict is not work again: finalize `ci-waiting` without
-merging or commenting again. An answer (any later comment on the choice without our
-marker, including from the user's own login) or a new HEAD makes it work again.
+and do not push a partial resolution. Run `merge --abort` and post one comment that
+names each such path, what each side wants, what hangs on the choice, and the option
+you recommend. End it with the visible signature and
+`<!-- good-fellow:v1 action=conflict-decision head=<HEAD> base=<BASE_TIP> -->`, then
+take the remaining rows on the unmerged HEAD.
+
+On later ticks that question still stands while nobody has answered it and the paths it
+names are the same at the current HEAD and base tip as at the two recorded ones
+(`git diff --quiet <recorded> <current> -- <paths>` for each): the conflict is then not
+work, so do not merge or comment again. An answer (any later comment on the choice
+without our marker, including from the user's own login), a change to those paths, or a
+recorded commit that can no longer be read makes it work again. If the same choice is
+still open after that, edit the existing comment with the current facts and tips instead
+of posting another.
 
 A PR whose head is a shared integration branch is resolved on a separate branch, as the
 next section describes.
@@ -366,13 +403,13 @@ shipped as a PR into it.
 
 ```bash
 HEAD_BRANCH=$("$GUARD" ledger "$PR_STATE" | jq -r '.pullRequest.headRefName')   # validated data, not PR text
-git -C ~/<repo> fetch origin "$HEAD_BRANCH:refs/good-fellow/base/$HEAD_BRANCH" --force
+git -C <head-repo-checkout> fetch origin "$HEAD_BRANCH:refs/good-fellow/base/$HEAD_BRANCH" --force
 ```
 
 1. Look for an existing fix first: an open PR of ours against `$HEAD_BRANCH` whose
    body links the item (the thread URL; for a CI failure or a conflict, the release PR
    URL with a statement of which of the two it fixes):
-   `gh pr list --base "$HEAD_BRANCH" --author @me --search "<url> in:body"`.
+   `gh pr list --repo "$HEAD_REPO" --base "$HEAD_BRANCH" --author @me --search "<url> in:body"`.
    Found → reply with its link if the item lacks one and finalize `commented`; if it
    has merged and the fetched tip contains it, resolve the thread instead.
 2. Otherwise add a worktree on a new `good-fellow/<short-slug>` branch cut from the
@@ -384,7 +421,9 @@ git -C ~/<repo> fetch origin "$HEAD_BRANCH:refs/good-fellow/base/$HEAD_BRANCH" -
    above. Its PR must say that it has to land as a merge commit: squashing or rebasing
    it drops the base's history, and the release PR stays conflicting.
 3. Ship it with `create-pr`, base overridden to `$HEAD_BRANCH` (its §4); the PR body
-   links the item so step 1 finds it next tick.
+   links the item so step 1 finds it next tick. When the head lives in a fork, its
+   `gh pr create` also needs `--repo "$HEAD_REPO" --head <branch>`: in a fork's checkout
+   it otherwise targets the parent repository.
 4. Reply on the thread (or, for CI or a conflict, on the release PR) with the PR URL
    and one sentence, leave the thread unresolved until that PR merges into
    `$HEAD_BRANCH`, finalize `commented`. The release PR picks the fix up once it merges.
@@ -407,13 +446,10 @@ of skipping the row or restarting from nothing each tick:
   head-branch tip for a separate fix branch) plus the uncommitted work as
   `git diff --binary` text. If the patch would exceed the payload limit, store the plan
   without it; the next tick redoes the edits from the plan. Never commit or push
-  partial work to carry progress. For an unfinished conflict merge, a diff against HEAD
-  would carry the whole base: save `BASE_TIP`, the paths already resolved, and
-  `git diff --binary "$BASE_TIP" -- <those paths>` instead.
+  partial work to carry progress. An unfinished conflict merge is saved and resumed as
+  "Merge conflicts with the base" describes instead.
 - On resume—forced to row 1 like any `reviewing` handoff—match it exactly as §2B Step 2
-  does, recreate the worktree at the recorded base, and `git apply --index` the patch. For a
-  conflict merge, first repeat the merge with the recorded `BASE_TIP` and check the
-  resolved paths out from it (`git checkout "$BASE_TIP" -- <those paths>`).
+  does, recreate the worktree at the recorded base, and `git apply --index` the patch.
   A changed snapshot, a moved base the patch no longer applies to, or any apply
   failure clears the handoff and restarts the item fresh; never hand-merge a stale
   patch.
@@ -445,8 +481,8 @@ proof the point is settled.
 Before any deep path, apply §1's time floor, fetch `pull/<N>/head` to a private ref,
 and use a detached worktree. Require checked-out HEAD to equal snapshot HEAD before any
 edit/test; on mismatch clear any handoff, clean up, recapture, and restart this PR
-without advancing. Handle all conflicts, CI, and feedback together, test, commit, and
-plain-push once—never force, rebase, or retry a stale decision. An item that spans many files or
+without advancing. Handle all CI and feedback together, test, commit, and plain-push
+once—never force, rebase, or retry a stale decision. An item that spans many files or
 providers is still started now (§1) and carried across ticks as "Fixes larger than one
 tick" describes. When the head is a shared integration branch, the fix goes through the
 separate PR above instead of this push.
