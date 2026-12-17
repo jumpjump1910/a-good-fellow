@@ -351,23 +351,14 @@ If the merge applies without conflicts, abort it and recapture: the snapshot was
    merge with `commit -F <message-file>`, push it, and comment with the merge SHA, the
    conflicting paths, and how each was resolved. Until then it stays uncommitted.
 
-At the 90-second checkpoint, save an unfinished merge as its whole result against the
-base, which also carries corrections to files git merged by itself:
-
-```bash
-git -C <worktree> add -A
-git -C <worktree> diff --cached --binary "$BASE_TIP" > "$MERGE_PATCH"
-```
-
-Record `BASE_TIP`, that patch, and the paths that still hold conflict markers (staging
-hides them from git). To resume, recreate the worktree at the snapshot HEAD (for a
-release PR, at the recorded head-branch tip), then:
-
-```bash
-git -C <worktree> merge --no-commit --no-ff "$BASE_TIP"        # exit 1 is expected
-git -C <worktree> read-tree --reset -u "$BASE_TIP"             # keeps the merge in progress
-[ ! -s "$MERGE_PATCH" ] || git -C <worktree> apply --index "$MERGE_PATCH"
-```
+An unfinished merge is carried across ticks as a plan, never as a patch or a tree: a
+patch of a half-done merge goes stale with the base and hides what is still unresolved.
+At the 90-second checkpoint save, for every path that needs attention, what each side
+wants, the result you decided on (with the code, where it is short), and whether it is
+done or pending. The next tick starts the merge over against the base as it is then,
+applies the plan, and decides afresh only what is pending or changed since. If the base
+moves again after the push and conflicts anew, that is a new conflict, handled the same
+way.
 
 Some conflicts are the user's to decide: the two sides want incompatible behavior and
 the code, tests, commits, and PR discussions do not say which one wins. Do not guess
@@ -380,11 +371,15 @@ take the remaining rows on the unmerged HEAD.
 On later ticks that question still stands while nobody has answered it and the paths it
 names are the same at the current HEAD and base tip as at the two recorded ones
 (`git diff --quiet <recorded> <current> -- <paths>` for each): the conflict is then not
-work, so do not merge or comment again. An answer (any later comment on the choice
-without our marker, including from the user's own login), a change to those paths, or a
-recorded commit that can no longer be read makes it work again. If the same choice is
-still open after that, edit the existing comment with the current facts and tips instead
-of posting another.
+work, so do not merge or comment again. These make it work again:
+
+- an answer: a comment on the choice without our marker, including from the user's own
+  login, that is later than our newest marked comment on it. If it does not settle the
+  choice, reply with what is still missing, under the same marker with current tips;
+  that reply is then our newest comment, so the same answer is never taken up twice;
+- a change to those paths, or a recorded commit that can no longer be read. If the same
+  choice is still open, edit our newest comment on it with the current facts and tips
+  instead of posting another.
 
 A PR whose head is a shared integration branch is resolved on a separate branch, as the
 next section describes.
@@ -446,8 +441,8 @@ of skipping the row or restarting from nothing each tick:
   head-branch tip for a separate fix branch) plus the uncommitted work as
   `git diff --binary` text. If the patch would exceed the payload limit, store the plan
   without it; the next tick redoes the edits from the plan. Never commit or push
-  partial work to carry progress. An unfinished conflict merge is saved and resumed as
-  "Merge conflicts with the base" describes instead.
+  partial work to carry progress. An unfinished conflict merge is always carried
+  as a plan ("Merge conflicts with the base" above).
 - On resume—forced to row 1 like any `reviewing` handoff—match it exactly as §2B Step 2
   does, recreate the worktree at the recorded base, and `git apply --index` the patch.
   A changed snapshot, a moved base the patch no longer applies to, or any apply
