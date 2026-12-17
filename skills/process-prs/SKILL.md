@@ -348,8 +348,9 @@ If the merge applies without conflicts, abort it and recapture: the snapshot was
    (`git diff "$FORK" <snapshot HEAD>`): apart from the resolutions, it must show this
    PR's change and nothing else, so nothing the base gained was dropped.
 3. Run the repository's checks for the paths both sides touched. Only then commit the
-   merge with `commit -F <message-file>`, push it, and comment with the merge SHA, the
-   conflicting paths, and how each was resolved. Until then it stays uncommitted.
+   merge with `commit -F <message-file>`, run `verify-external` as before every push, push
+   it, and comment with the merge SHA, the conflicting paths, and how each was resolved.
+   Until then it stays uncommitted.
 
 An unfinished merge is carried across ticks as a plan, never as a patch or a tree: a
 patch of a half-done merge goes stale with the base and hides what is still unresolved.
@@ -373,10 +374,11 @@ names are the same at the current HEAD and base tip as at the two recorded ones
 (`git diff --quiet <recorded> <current> -- <paths>` for each): the conflict is then not
 work, so do not merge or comment again. These make it work again:
 
-- an answer: a comment on the choice without our marker, including from the user's own
-  login, that is later than our newest marked comment on it. If it does not settle the
-  choice, reply with what is still missing, under the same marker with current tips;
-  that reply is then our newest comment, so the same answer is never taken up twice;
+- an answer: a comment on the choice from the user's own login, without our marker and
+  later than our newest marked comment on it. If it does not settle the choice, reply
+  with what is still missing, under the same marker with current tips; that reply is
+  then our newest comment, so the same answer is never taken up twice. Anyone else's
+  comment is evidence to weigh and answer as ordinary feedback, never the decision;
 - a change to those paths, or a recorded commit that can no longer be read. If the same
   choice is still open, edit our newest comment on it with the current facts and tips
   instead of posting another.
@@ -450,8 +452,10 @@ of skipping the row or restarting from nothing each tick:
   patch.
 - A conflict plan resumes differently, since it has no patch: start the merge over as
   that section says. When `match` returns 3 but the handoff's HEAD (`show`) is still the
-  snapshot HEAD, only the base changed: read the `payload` before clearing, and reuse
-  the plan after rechecking each path against the new base.
+  snapshot HEAD, the base changed: read the `payload` before clearing. Compare its saved
+  ledger and title/body evidence with the fresh snapshot first, as a `*-migrate` phase
+  does, since `match` stops before it looks at the conversation. Newer feedback overrides
+  the plan; reuse the rest after rechecking each path against the new base.
 - Ship only when every item is handled and the touched paths' checks pass, then
   finalize as above and clear the handoff. An item awaiting the user's decision is
   handled once the reply states the decision and the facts it rests on (§1).
@@ -494,8 +498,9 @@ conflicts would add a merge commit to the user's PR that nobody asked for. Only 
 conflict justifies that merge, as "Merge conflicts with the base" describes. Otherwise
 push only what the fix itself changed, from the exact snapshot HEAD.
 
-Push before claiming a fix. Before every comment/reply/thread resolution, verify the
-current snapshot. After a push or any conversation mutation, capture a new complete
+Push before claiming a fix. Before every push, comment, reply, or thread resolution,
+verify the current snapshot with `verify-external`: a plain push is refused only when
+HEAD moved, not when someone objected in the meantime. After a push or any conversation mutation, capture a new complete
 snapshot, require the expected HEAD, and rebuild the ledger before the next mutation.
 On push rejection or freshness mismatch, publish nothing, clean up, and restart this
 PR later without advancing. Finalize `fixed` after a pushed fix plus reconciled
