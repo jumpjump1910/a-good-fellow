@@ -27,11 +27,13 @@ Skills (each in `skills/<name>/SKILL.md`):
 - `fix-assigned-issues` — fix assigned issues and open PRs.
 - `create-pr` — commit, sync onto the current base, push, and open a PR from a
   working tree with changes.
-- `process-prs` — fix feedback on the user's PRs (any fix — a comment to address, a
-  bug, a CI failure — on a release PR whose head is a shared branch such as `dev` is
-  made on a new branch cut from the latest `dev` and shipped as a separate PR into
+- `process-prs` — fix feedback on the user's PRs and resolve their merge conflicts with
+  the base (with a merge commit, never a rebase; when the two sides want incompatible
+  things, a comment asks the user to decide). Any fix — a comment to address, a bug, a
+  CI failure, a conflict — on a release PR whose head is a shared branch such as `dev`
+  is made on a new branch cut from the latest `dev` and shipped as a separate PR into
   `dev` via `create-pr`, never pushed to the head directly; a reported race is fixed as
-  its whole class, not one interleaving); review others' PRs (every critical issue of
+  its whole class, not one interleaving. Review others' PRs (every critical issue of
   a HEAD in one comment, grouped by the invariant they break; otherwise a concise,
   concrete rationale, with bare `LGTM` only for extremely simple changes; every
   completed review also lists what it checked and found sound, and later rounds

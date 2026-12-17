@@ -94,12 +94,13 @@ How to replay depends on whether an earlier tick already published this branch
 | Branch on origin | Action |
 |---|---|
 | absent (the normal case) | rebase onto the fetched tip |
+| absent, but `git -C <worktree> rev-list --merges "$FORK..HEAD"` lists a merge the caller made to resolve a conflict | merge the base tip in; a rebase would flatten that merge and lose its resolution |
 | present | **never rebase** — rewriting a published branch needs a force-push, forbidden by conventions §3 and §6. Merge the base tip in instead, which keeps the push fast-forward |
 
 ```bash
 GIT_EDITOR=true git -C <worktree> -c user.name="$GF_NAME" -c user.email="$GF_MAIL" \
   rebase "refs/good-fellow/base/$BASE"
-# published branch instead:
+# published branch, or one carrying a conflict-resolving merge, instead:
 GIT_EDITOR=true git -C <worktree> -c user.name="$GF_NAME" -c user.email="$GF_MAIL" \
   merge --no-edit "refs/good-fellow/base/$BASE"
 ```

@@ -389,10 +389,12 @@ else
     $external,
     (
       # Keep the 100 reviews active most recently (an edit counts), plus any older
-      # one that still matters: made on this HEAD, or still requesting changes.
+      # one that still matters: made on this HEAD, still requesting changes, or the
+      # latest undismissed approval by the viewer, which a later concern must retract.
       ($full.pullRequest.reviews | sort_by([.submittedAt, .lastEditedAt] | max)) as $byActivity |
+      ([$byActivity[] | select(.author == $viewer and .state == "APPROVED")] | max_by(.submittedAt).id) as $ownApproval |
       ($byActivity[-100:] + [
-        $byActivity[:-100][] | select(.commit == $pr.headRefOid or .state == "CHANGES_REQUESTED")
+        $byActivity[:-100][] | select(.commit == $pr.headRefOid or .state == "CHANGES_REQUESTED" or .id == $ownApproval)
       ]) as $kept |
       (($byActivity | length) - ($kept | length)) as $omitted |
       if $omitted == 0 then $full

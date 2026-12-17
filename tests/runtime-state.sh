@@ -459,7 +459,8 @@ export STUB_MODE=paged
 export STUB_MODE=waiting
 
 # Run the guard's real filter over a two-page response: 130 reviews, where the 30
-# older ones include one on HEAD, one requesting changes, and one edited recently.
+# older ones include one on HEAD, one requesting changes, one edited recently, and
+# approvals by the viewer and by someone else.
 if command -v jq >/dev/null 2>&1; then
   filter_bin="$TEMP_ROOT/filter-bin"
   mkdir -p "$filter_bin"
@@ -476,8 +477,8 @@ jq -n --argjson paged "${paged:-false}" --arg edit "$FIXTURE_EDIT" --arg end "$F
   def oid($c): $c * 40;
   def none: {totalCount: 0, pageInfo: {hasNextPage: false}, nodes: []};
   [range(1; 131) | {
-    id: "R\(1000 + .)", author: {login: "peer"}, isMinimized: false, updatedAt: null,
-    state: (if . == 6 then "CHANGES_REQUESTED" else "COMMENTED" end),
+    id: "R\(1000 + .)", author: {login: (if . == 8 or . == 9 then "me" else "peer" end)}, isMinimized: false, updatedAt: null,
+    state: (if . == 6 then "CHANGES_REQUESTED" elif . >= 8 and . <= 10 then "APPROVED" else "COMMENTED" end),
     submittedAt: "2026-01-01T00:\(100 + (. / 60 | floor) | tostring[1:]):\(100 + . % 60 | tostring[1:])Z",
     lastEditedAt: (if . == 7 then "2026-02-01T00:00:00Z" else null end),
     body: (if . == 1 then $edit else "b" end),
@@ -502,9 +503,10 @@ FILTER_STUB
   }
   filter_snapshot first CUR1 > "$TEMP_ROOT/filter.snapshot" || fail 'filter rejected a paged response'
   "$GUARD" ledger "$TEMP_ROOT/filter.snapshot" > "$TEMP_ROOT/filter.ledger"
-  assert_eq "$(jq -c '.pullRequest | [(.reviews | length), .olderReviewsOmitted]' "$TEMP_ROOT/filter.ledger")" '[102,28]'
-  # 5 is on HEAD, 6 requests changes, 7 was edited; 31 loses its place to 7.
-  assert_eq "$(jq -c '[.pullRequest.reviews[:4][].id]' "$TEMP_ROOT/filter.ledger")" '["R1005","R1006","R1007","R1032"]'
+  assert_eq "$(jq -c '.pullRequest | [(.reviews | length), .olderReviewsOmitted]' "$TEMP_ROOT/filter.ledger")" '[103,27]'
+  # 5 is on HEAD, 6 requests changes, 7 was edited, 9 is the viewer's latest approval
+  # (8 is an earlier one, 10 is the peer's); 31 loses its place to 7.
+  assert_eq "$(jq -c '[.pullRequest.reviews[:5][].id]' "$TEMP_ROOT/filter.ledger")" '["R1005","R1006","R1007","R1009","R1032"]'
   # Review 1 is omitted from the ledger, yet changing it must change the token.
   filter_snapshot second CUR1 > "$TEMP_ROOT/filter-edited.snapshot"
   cmp -s <("$GUARD" ledger "$TEMP_ROOT/filter.snapshot") <("$GUARD" ledger "$TEMP_ROOT/filter-edited.snapshot") ||

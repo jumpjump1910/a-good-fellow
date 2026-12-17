@@ -14,7 +14,9 @@ as well as GNU/Linux.
 1. **process-prs** — walks every open PR involving you before notification backlog can
    consume the run's time or context:
    - *Your PRs*: judges unresolved comments from Copilot/reviewers; real issues get
-     fixed and pushed, then the thread gets a reply and is resolved.
+     fixed and pushed, then the thread gets a reply and is resolved. Merge conflicts
+     with the base are resolved and pushed as a merge commit; when the two sides want
+     incompatible things, a comment asks you to decide.
    - *Others' PRs*: pulls the code locally and reviews it against your gist's review
      standards. Only critical issues block approval; everything else the standards
      catch (direction, reuse, duplication, waste) is reported as non-blocking
