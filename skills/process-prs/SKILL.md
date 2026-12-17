@@ -426,7 +426,8 @@ marker reviews/comments, so posting a marker does not invalidate its own token.
 Any number of reviews can be captured. The tokens and submission gates cover all of
 them, while the ledger keeps a long PR readable: it carries the 100 most recently
 submitted or edited reviews, plus every older one made on the current HEAD or still
-requesting changes. `olderReviewsOmitted` counts the rest. That is a complete capture,
+requesting changes, and the viewer's latest undismissed approval (Step 5 may have to
+retract it). `olderReviewsOmitted` counts the rest. That is a complete capture,
 not a reason to defer or skip. Say in the review that those older rounds were not
 reread, and fetch an omitted review by ID whenever a `changed:` line names it or a
 newer item depends on it.
