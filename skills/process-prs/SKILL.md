@@ -448,6 +448,10 @@ of skipping the row or restarting from nothing each tick:
   A changed snapshot, a moved base the patch no longer applies to, or any apply
   failure clears the handoff and restarts the item fresh; never hand-merge a stale
   patch.
+- A conflict plan resumes differently, since it has no patch: start the merge over as
+  that section says. When `match` returns 3 but the handoff's HEAD (`show`) is still the
+  snapshot HEAD, only the base changed: read the `payload` before clearing, and reuse
+  the plan after rechecking each path against the new base.
 - Ship only when every item is handled and the touched paths' checks pass, then
   finalize as above and clear the handoff. An item awaiting the user's decision is
   handled once the reply states the decision and the facts it rests on (§1).
