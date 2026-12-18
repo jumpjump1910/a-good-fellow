@@ -35,9 +35,27 @@ if [ -f "$LAST_CHECK" ]; then
   case "$last" in ''|*[!0-9]*) last=0 ;; esac
 fi
 
+deployed_version() {
+  local dir='' head=''
+  if [ -f "$STATE_DIR/deployment-current" ] && [ ! -L "$STATE_DIR/deployment-current" ]; then
+    IFS= read -r dir < "$STATE_DIR/deployment-current" || dir=''
+    case "$dir" in
+      "$STATE_DIR"/deploy-*) [ ! -f "$dir/runtime-version" ] || IFS= read -r head < "$dir/runtime-version" ;;
+    esac
+  fi
+  printf '%s' "$head"
+}
+
 # A missing instruction cache is repaired immediately; otherwise stay entirely
-# offline between due checks.
+# offline between due checks. An update fetched earlier that is not deployed yet (its
+# upgrade failed) is offered again until it is, without waiting for the next check.
 if [ -s "$INSTRUCTION_CACHE" ] && [ $((now - last)) -lt "$INTERVAL_SECONDS" ]; then
+  pending=''
+  [ ! -s "$SOURCE_UPDATED" ] || IFS= read -r pending < "$SOURCE_UPDATED" || pending=''
+  if [ -n "$pending" ] && [ "$pending" != "$(deployed_version)" ]; then
+    log "source_updated=$pending"
+    exit 0
+  fi
   log 'not due'
   exit 0
 fi
@@ -131,16 +149,7 @@ if [ -n "$BOOTSTRAP_REPO" ] && git -C "$BOOTSTRAP_REPO" rev-parse --git-dir >/de
           fi
         fi
 
-        deployed_head=''
-        if [ -f "$STATE_DIR/deployment-current" ] && [ ! -L "$STATE_DIR/deployment-current" ]; then
-          IFS= read -r deployed_dir < "$STATE_DIR/deployment-current" || deployed_dir=''
-          case "$deployed_dir" in
-            "$STATE_DIR"/deploy-*)
-              [ ! -f "$deployed_dir/runtime-version" ] ||
-                IFS= read -r deployed_head < "$deployed_dir/runtime-version"
-              ;;
-          esac
-        fi
+        deployed_head=$(deployed_version)
         if [ -n "$deployed_head" ] && [ "$local_head" = "$deployed_head" ]; then
           log 'a-good-fellow source unchanged'
         else

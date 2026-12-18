@@ -178,7 +178,8 @@ REVIEW_CURSORS_QUERY='query($o:String!,$r:String!,$n:Int!,$endCursor:String){
 # every issue/thread comment the viewer has not marked seen (👀), excluding the
 # viewer's own marker posts and minimized comments, or `-` when none remain. The
 # runner also leaves 👀 the moment a comment wakes it, before anyone has read it, and
-# lists that comment in acked/; a listed comment stays unseen until it is judged. A
+# lists that comment in acked/pr@<owner>@<repo>@<number>/; a listed comment stays unseen
+# until it is judged. A
 # clean outcome refuses while any remain, because approving past a comment that
 # was never judged is exactly how a user's own open concern got overridden. The
 # token inputs deliberately strip the viewer's own
@@ -454,9 +455,10 @@ else
   ] | .[])
 end'
 
-acked_ids() {
-  local file ids=''
-  for file in "${GOOD_FELLOW_STATE_DIR:-$HOME/.good-fellow}"/acked/*; do
+acked_ids() {  # OWNER REPO NUMBER: this PR's records only, so the list stays small
+  local file ids='' dir="${GOOD_FELLOW_STATE_DIR:-$HOME/.good-fellow}/acked"
+  # Plus the flat records an older runner wrote, until a judgment removes them.
+  for file in "$dir/pr@$1@$2@$3"/* "$dir"/*; do
     [ -f "$file" ] || continue
     case "${file##*/}" in *[!A-Za-z0-9_=-]*) continue ;; esac
     ids="$ids${ids:+,}\"${file##*/}\""
@@ -464,11 +466,18 @@ acked_ids() {
   printf '%s' "$ids"
 }
 
+# The runner records a comment before it leaves 👀 there. A record that appears while the
+# request runs may belong to a 👀 the response already shows, so the request is repeated.
 query_pull_request() {
-  local filter=${FILTER/@REVIEW_CURSORS@/$5}
-  filter=${filter//@ACKED@/$(acked_ids)}
-  gh api graphql -f query="${QUERY/@REVIEW_PAGES@/$4}" -f o="$1" -f r="$2" -F n="$3" \
-    --jq "$filter" > "$SNAPSHOT_CORE_TEMP" 2> "$SNAPSHOT_ERR_TEMP"
+  local filter=${FILTER/@REVIEW_CURSORS@/$5} acked tries=0
+  while :; do
+    acked=$(acked_ids "$1" "$2" "$3")
+    gh api graphql -f query="${QUERY/@REVIEW_PAGES@/$4}" -f o="$1" -f r="$2" -F n="$3" \
+      --jq "${filter//@ACKED@/$acked}" > "$SNAPSHOT_CORE_TEMP" 2> "$SNAPSHOT_ERR_TEMP" || return $?
+    [ "$(acked_ids "$1" "$2" "$3")" != "$acked" ] || return 0
+    tries=$((tries + 1))
+    [ "$tries" -lt 3 ] || { printf 'pr-review-guard: acknowledgements kept changing\n' > "$SNAPSHOT_ERR_TEMP"; return 1; }
+  done
 }
 
 snapshot_state() {

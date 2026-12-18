@@ -70,7 +70,7 @@ for f in $(ls -t ~/.good-fellow/logs/job-*.log | head -12); do echo "== $f"; tai
 | `waiting: N job(s) stay queued until there is room (...)` | normal on a busy machine; the jobs run later. Lasting for hours, find what uses the memory or CPU rather than raising the limits |
 | `<id> finished` | clean run; the sweep leaves this item alone until something changes |
 | `<id> saved partial work; continuing` | the job's time was over with work left; the next one resumes it |
-| `<id> is waiting on something outside` | a `blocked` or `reviewed` handoff; retried hourly |
+| `<id> is waiting on something outside` | a `blocked` handoff, or a `reviewed` one from an earlier run; retried hourly |
 | `<id> failed (status ...); retrying in N min` | read that job's log. `died` = the process vanished (reboot, out of memory). `stuck` = it ended cleanly but left an old handoff untouched |
 | `ending N process(es) left by <id>` | the run left something behind, such as a dev server; it was cleaned up |
 | `ERROR: <id> still running after Ns; killing it` | a job outlived its limit; usually `timeout`/`gtimeout` is missing on this machine |

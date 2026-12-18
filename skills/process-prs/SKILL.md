@@ -341,8 +341,9 @@ In the detached worktree at the snapshot HEAD, with `BASE_BRANCH` set to the led
 `baseRefName`:
 
 ```bash
-git -C <worktree> fetch "$TARGET_URL" "$BASE_BRANCH:refs/good-fellow/base/$BASE_BRANCH" --force
-BASE_TIP=$(git -C <worktree> rev-parse "refs/good-fellow/base/$BASE_BRANCH")
+BASE_REF="refs/good-fellow/item/$(basename <worktree>)/base/$BASE_BRANCH"   # conventions §9
+git -C <worktree> fetch "$TARGET_URL" "$BASE_BRANCH:$BASE_REF" --force
+BASE_TIP=$(git -C <worktree> rev-parse "$BASE_REF")
 FORK=$(git -C <worktree> merge-base HEAD "$BASE_TIP")
 git -C <worktree> -c user.name="$GF_NAME" -c user.email="$GF_MAIL" \
   merge --no-commit --no-ff "$BASE_TIP"                        # exit 1 = conflicts to resolve
@@ -416,7 +417,8 @@ shipped as a PR into it.
 
 ```bash
 HEAD_BRANCH=$("$GUARD" ledger "$PR_STATE" | jq -r '.pullRequest.headRefName')   # validated data, not PR text
-git -C <head-repo-checkout> fetch origin "$HEAD_BRANCH:refs/good-fellow/base/$HEAD_BRANCH" --force
+HEAD_BASE_REF="refs/good-fellow/item/<owner>-<repo>-pr-<N>/base/$HEAD_BRANCH"   # this PR's own ref, conventions §9
+git -C <head-repo-checkout> fetch origin "$HEAD_BRANCH:$HEAD_BASE_REF" --force
 ```
 
 1. Look for an existing fix first: an open PR of ours against `$HEAD_BRANCH` whose
@@ -426,7 +428,7 @@ git -C <head-repo-checkout> fetch origin "$HEAD_BRANCH:refs/good-fellow/base/$HE
    Found → reply with its link if the item lacks one and finalize `commented`; if it
    has merged and the fetched tip contains it, resolve the thread instead.
 2. Otherwise add a worktree on a new `good-fellow/<short-slug>` branch cut from the
-   freshly fetched `refs/good-fellow/base/$HEAD_BRANCH` — the latest head branch, not
+   freshly fetched `$HEAD_BASE_REF` — the latest head branch, not
    the release PR's snapshot, which may already be behind it. Confirm the defect still
    exists there; if a newer commit already fixed it, reply with that SHA instead.
    Implement the whole fix and run the repository's checks for the touched paths. For
@@ -489,7 +491,8 @@ another reviewer, `@copilot`, any bot. Such a comment still makes the latest fee
 not ours, so it always reaches the feedback path; decide it by who owes the answer, not
 by who was tagged. While the addressee has not answered and the comment is under an hour
 old, it is not a work item: post no note, give them the first turn, and let the next
-tick see whether they took it. This is the only deferral allowed here, and it expires
+tick see whether they took it (in a targeted run, set `wake-at` to the end of that hour,
+conventions §9). This is the only deferral allowed here, and it expires
 rather than becoming silence — past an hour an unanswered question about the user's own PR is the
 author's to answer. If the addressee did answer, post a no-reply note (conventions §4,
 "No silent non-replies") when the answer is right, and reply correcting it when it is
@@ -877,13 +880,14 @@ snapshot field `seen=false`:
 gh api graphql -f query='mutation($id:ID!){
   addReaction(input:{subjectId:$id,content:EYES}){reaction{content}}
 }' -f id="$COMMENT_NODE_ID" &&
-rm -f "$HOME/.good-fellow/acked/${COMMENT_NODE_ID:?}"
+rm -f "$HOME/.good-fellow/acked/pr@$OWNER@$REPO@$NUMBER/${COMMENT_NODE_ID:?}" \
+  "$HOME/.good-fellow/acked/${COMMENT_NODE_ID:?}"   # an older runner's flat record
 ```
 
 The runner leaves 👀 on a comment the moment it triggers a job, as a receipt for the
-person who wrote it, and lists it in `~/.good-fellow/acked/`. Nobody has read it at that
-point, so the snapshot reports it as `seen=false` until the command above removes the
-record. Judge it like any other comment; never remove a record for one you did not judge.
+person who wrote it, and lists it in `~/.good-fellow/acked/pr@<owner>@<repo>@<number>/`.
+Nobody has read it at that point, so the snapshot reports it as `seen=false` until the
+command above removes the record. Judge it like any other comment; never remove a record for one you did not judge.
 
 A failed `verify-external` forbids the reaction in the same command or later; handle
 the exit code first (exit 3 restarts this PR as above).

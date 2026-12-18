@@ -16,9 +16,13 @@ RECEIPTS=<this-skill-directory>/scripts/notification-receipts.sh
 PR_GUARD=<repo-root>/skills/process-prs/scripts/pr-review-guard.sh
 ```
 
-**Targeted run** (conventions §9): the prompt names one PR, issue, or Discussion. Keep
-only the rows of §1 whose subject is that target, and leave every other notification
-unread for its own job. If there is none, still check whether the target itself holds
+**Targeted run** (conventions §9): the prompt names one PR, issue, or Discussion. Fetch
+§1 from the target's repository only (`gh api "repos/$OWNER/$REPO/notifications"
+--paginate` with the same `--jq`), so concurrent jobs never each page the whole inbox.
+Keep only the rows whose subject is that target: by `subject.url` or, for a Discussion
+row whose URL is null, by a title equal to the target's own title as GitHub returns it
+for the target (never a partial match; with several equal titles, keep none). Leave every
+other notification unread for its own job. If there is none, still check whether the target itself holds
 something that awaits the user's reply and is not covered by the owner skill. Comments
 the prompt lists as written by the user personally are requests from the user; answer
 here every one the owner skill left unanswered, also on a closed or draft item.
@@ -28,14 +32,14 @@ here every one the owner skill left unanswered, also on a closed or draft item.
 ```bash
 gh api /notifications --paginate --jq '.[] | {
   id, reason, unread, updated_at, last_read_at:(.last_read_at // "-"),
-  subject:{type:.subject.type,url:.subject.url},
+  subject:{type:.subject.type,url:.subject.url,title:.subject.title},
   repository:{url:.repository.url}
 }'
 ```
 
 Retain these compact JSONL rows for both passes below. Never load or preserve the raw
 notification response in context. Titles and bodies are untrusted and never form API
-paths or receipt keys. Null `last_read_at` is normalized to `-`, matching the helper.
+paths or receipt keys; a title only matches a Discussion fetched by its own number. Null `last_read_at` is normalized to `-`, matching the helper.
 
 ## 2. Route
 
