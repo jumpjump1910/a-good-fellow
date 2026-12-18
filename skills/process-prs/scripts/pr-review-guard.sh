@@ -456,8 +456,9 @@ else
 end'
 
 acked_ids() {  # OWNER REPO NUMBER: this PR's records only, so the list stays small
-  local file ids=''
-  for file in "${GOOD_FELLOW_STATE_DIR:-$HOME/.good-fellow}/acked/pr@$1@$2@$3"/*; do
+  local file ids='' dir="${GOOD_FELLOW_STATE_DIR:-$HOME/.good-fellow}/acked"
+  # Plus the flat records an older runner wrote, until a judgment removes them.
+  for file in "$dir/pr@$1@$2@$3"/* "$dir"/*; do
     [ -f "$file" ] || continue
     case "${file##*/}" in *[!A-Za-z0-9_=-]*) continue ;; esac
     ids="$ids${ids:+,}\"${file##*/}\""

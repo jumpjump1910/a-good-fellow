@@ -880,7 +880,8 @@ snapshot field `seen=false`:
 gh api graphql -f query='mutation($id:ID!){
   addReaction(input:{subjectId:$id,content:EYES}){reaction{content}}
 }' -f id="$COMMENT_NODE_ID" &&
-rm -f "$HOME/.good-fellow/acked/pr@$OWNER@$REPO@$NUMBER/${COMMENT_NODE_ID:?}"
+rm -f "$HOME/.good-fellow/acked/pr@$OWNER@$REPO@$NUMBER/${COMMENT_NODE_ID:?}" \
+  "$HOME/.good-fellow/acked/${COMMENT_NODE_ID:?}"   # an older runner's flat record
 ```
 
 The runner leaves 👀 on a comment the moment it triggers a job, as a receipt for the

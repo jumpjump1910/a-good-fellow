@@ -72,8 +72,9 @@ To get a working copy of `owner/repo`:
    ```
 
    and do all work inside `~/.good-fellow/worktrees/<owner>-<repo>-<slug>`.
-2. If `~/<repo>` exists but is unrelated (different remote, or not a git repo): clone
-   into `~/.good-fellow/worktrees/<owner>-<repo>` instead.
+2. If `~/<repo>` exists but is unrelated (different remote, or not a git repo): use the
+   shared clone `~/.good-fellow/worktrees/<owner>-<repo>` instead, creating it as §9
+   describes when missing, and continue as in 1 with it in place of `~/<repo>`.
 3. If `~/<repo>` does not exist: clone it as §9 describes (other jobs may be creating
    the same clone), then continue as in 1.
 
@@ -575,13 +576,14 @@ the same repository. So:
   until mkdir "$LOCK" 2>/dev/null; do   # a lock over 10 minutes old belongs to a dead job
     [ -n "$(find "$LOCK" -maxdepth 0 -mmin +10)" ] && rmdir "$LOCK"; sleep 5
   done
-  [ -e ~/<repo> ] || mv "$TEMP_CLONE" ~/<repo>
+  [ -e "$TARGET" ] || mv "$TEMP_CLONE" "$TARGET"
   rmdir "$LOCK"
   ```
 
-  Then check that `~/<repo>` is a clone of `owner/repo` (§3). If yours was not used,
-  delete it. If `~/<repo>` belongs to another repository, keep yours as
-  `~/.good-fellow/worktrees/<owner>-<repo>` (§3, 2) instead.
+  `TARGET` is `~/<repo>`, or `~/.good-fellow/worktrees/<owner>-<repo>` when `~/<repo>`
+  belongs to another repository (§3, 2). Then check that `TARGET` is a clone of
+  `owner/repo` (§3); if yours was not used, delete it. Never work in `TARGET` itself:
+  add a worktree for your own item from it (§3, 1).
 - Tests that bind a fixed port or share a local database or container name can fail
   because another job runs the same ones. Rerun such a failure once, after
   `wait-capacity`, before treating it as real; if it fails the same way again, report it
@@ -589,10 +591,13 @@ the same repository. So:
 - Where a skill says to leave something for the next tick or sweep, or to look again
   after a while (process-prs gives a third party one hour to answer), and no handoff or
   checkpoint carries it, write the epoch at which to look again:
-  `printf '%s\n' <epoch> > ~/.good-fellow/jobs/<id>/wake-at`. The runner starts the job
+  `printf '%s\n' <epoch> > ~/.good-fellow/jobs/<id>/wake-at.tmp && mv -f ~/.good-fellow/jobs/<id>/wake-at.tmp ~/.good-fellow/jobs/<id>/wake-at`
+  (a rename, so the runner never reads a half-written time). The runner starts the job
   again at that time. A clean run without it counts as finished until something changes
   on GitHub.
-- A **manual run** that processes several items claims each before working on it, where
+- A **manual run** — any run the runner did not start (no `GOOD_FELLOW_JOB` in its
+  environment), whether it covers one item or several — claims each item before working
+  on it, where
   `<id>` is `pr@<owner>@<repo>@<number>` (likewise `issue@`, `discussion@`):
 
   ```bash

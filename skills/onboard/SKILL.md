@@ -484,15 +484,18 @@ FIELDS_discussion="fragment F on Discussion{$SUBJECT comments(last:30){nodes{$TA
 #   reads them (failing on the user's PR, green on others'), and the base branch. Our own
 #   comments never change it.
 # settled = the thread itself already shows the user's side had the last word.
-# latest = newest comment/review from somebody else. 👀 goes there or on the subject.
+# latest = comment/review from somebody else heard last, a person's edit included. 👀 goes
+#   there or on the subject.
 # own = 10 seconds after our own newest post, or "-" when there is none or a review was
 #   requested after it.
 ROWS='.data.viewer.login as $me |
   def eyed: ([.reactionGroups[]? | select(.content == "EYES" and .viewerHasReacted)] | length) > 0;
+  def heard_at: [.createdAt, (if .author.__typename != "Bot" then .lastEditedAt // empty else empty end)] | max;
   (if .data.search then .data.search.nodes[] else .data.repository.x end) | select(.number) |
   [.comments.nodes[]?, .reviews.nodes[]?, (.reviewThreads.nodes[]?.comments.nodes[]?),
    (.comments.nodes[]?.replies.nodes[]?)] as $talk |
   ([$talk[] | select((.viewerDidAuthor | not) and .createdAt)] | sort_by(.createdAt) | last) as $other |
+  ([$talk[] | select((.viewerDidAuthor | not) and .createdAt)] | sort_by(heard_at) | last) as $latest |
   ([$talk[] | select(.viewerDidAuthor and .createdAt and
      ((.body // "") | test("action=resource-low|verdict=incomplete") | not)) | .createdAt] | max // "") as $mine |
   ([$talk[] | select(.viewerDidAuthor) | .createdAt // empty] | max) as $own |
@@ -507,18 +510,19 @@ ROWS='.data.viewer.login as $me |
   .potentialMergeCommit.statusCheckRollup.state as $merge_ci |
   ([$head_ci, $merge_ci] | any(. == "FAILURE" or . == "ERROR")) as $red |
   (($head_ci == null and $merge_ci == null) or
-   (($head_ci == null or $head_ci == "SUCCESS") and $merge_ci == "SUCCESS")) as $green |
+   (($head_ci == null or $head_ci == "SUCCESS") and $merge_ci == "SUCCESS") or
+   ($head_ci == "SUCCESS" and $merge_ci == null)) as $green |
   ({CONFLICTING:"C",UNKNOWN:"U"}[.mergeable // ""] // "N") as $conflict |
   (if .viewerDidAuthor then (if $red then "failing" else "-" end)
    else (if $green or (.headRefOid | not) then "green" else "-" end) end) as $gate |
   ([.reviewThreads.nodes[]? | select((.isResolved | not) and
-     ((.comments.nodes[-1].viewerDidAuthor // true) | not))] | length) as $open_threads |
+     .comments.nodes[-1].viewerDidAuthor == false)] | length) as $open_threads |
   (if .headRefOid and .viewerDidAuthor then $mine >= ($other.createdAt // "") and $conflict != "C" and $gate == "-" and
      $open_threads == 0
    else $mine != "" and $mine >= ($other.createdAt // "") and $mine >= ($commit.committedDate // "") and ($asked | not) end) as $settled |
   [.repository.nameWithOwner, .number,
    ([.headRefOid // "-", (.isDraft // false), $asked, $heard, $conflict, $gate, .baseRefName // "-"] | map(tostring) | join(",")),
-   $settled, (.isDraft // false), .id, eyed, ($other.id // "-"), (($other // {}) | eyed),
+   $settled, (.isDraft // false), .id, eyed, ($latest.id // "-"), (($latest // {}) | eyed),
    (if $own and $requested < $own then ($own | fromdate + 10 | todate) else "-" end)] | @tsv'
 search_rows() {  # TYPE QUERY
   local fields="FIELDS_$1" kind=ISSUE
@@ -549,7 +553,13 @@ same_state() {  # OLD NEW
   }'
 }
 already_handled() {  # JOB_DIR FINGERPRINT; unchanged since a job last finished it
-  [ -s "$1/handled" ] && same_state "$(cat "$1/handled")" "$2"
+  local old n
+  [ -s "$1/handled" ] && old=$(cat "$1/handled") && same_state "$old" "$2" || return 1
+  # A record from an older runner lacks the newer fields: take them from now on, so a
+  # later change to one of them is seen.
+  n=$(printf '%s\n' "$old" | awk -F , '{print NF}')
+  [ "$n" -ge "$(printf '%s\n' "$2" | awk -F , '{print NF}')" ] ||
+    put "$1/handled" "$old,$(printf '%s\n' "$2" | cut -d , -f "$((n + 1))-")"
 }
 
 # Tell people on GitHub at once that the trigger worked, before any waiting. 👀 on a
@@ -635,11 +645,16 @@ leftover() {  # ID
 
 reap() {
   local dir id pid ident since status rest attempts delay now file at early
-  # A skill that has to look again later (conventions §9) leaves an epoch in wake-at.
+  # A skill that has to look again later (conventions §9) leaves an epoch in wake-at. The
+  # file is taken before it is acted on: one the skill replaced meanwhile with a later time
+  # goes back, unless the skill has already written yet another.
   for file in "$JOBS"/*/wake-at; do
     at=$(cat "$file" 2>/dev/null || true)
     case "$at" in ''|*[!0-9]*) ;; *) [ "$at" -le "$(epoch)" ] || continue ;; esac
-    rm -f "${file:?}"; dir=${file%/wake-at}; enqueue "${dir##*/}" timer
+    mv -f "$file" "$file.taken" 2>/dev/null || continue
+    at=$(cat "$file.taken" 2>/dev/null || true); rm -f "${file:?}.taken"
+    case "$at" in ''|*[!0-9]*) ;; *) [ "$at" -le "$(epoch)" ] || { [ -e "$file" ] || put "$file" "$at"; continue; } ;; esac
+    dir=${file%/wake-at}; enqueue "${dir##*/}" timer
   done
   for dir in "$JOBS"/*/; do
     dir=${dir%/}; id=${dir##*/}; now=$(epoch)
@@ -699,9 +714,10 @@ discussion_number() {  # REPO TITLE; notifications carry no number for discussio
 
 iso_at() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
 notifications() {
-  local rows thread updated reason kind repo url title type number id row where start since=""
-  # Only what changed since the last complete pass, with an hour of overlap: a subject
-  # that could not be resolved yet is tried again, and the inbox is never paged through.
+  local rows thread updated reason kind repo url title type number id row where start since="" next held=""
+  # Only what changed since the last complete pass, with an hour of overlap, and the inbox
+  # is never paged through. A Discussion that cannot be found yet holds the watermark back
+  # for up to a day, so it is tried again however long its lookup keeps failing.
   start=$(epoch)
   [ ! -s "$STATE_DIR/notifications-since" ] || since="&since=$(cat "$STATE_DIR/notifications-since")"
   rows=$(github "/notifications?per_page=50$since" --paginate --jq '.[] | [.id, .updated_at, .reason, .subject.type,
@@ -716,7 +732,9 @@ notifications() {
       Issue) type=issue ;;
       Discussion) type=discussion
         # No match yet (search indexing lags) or several: try again next tick.
-        if [ "$url" = - ]; then number=$(discussion_number "$repo" "$title") && [ -n "$number" ] || continue; fi ;;
+        if [ "$url" = - ] && ! { number=$(discussion_number "$repo" "$title") && [ -n "$number" ]; }; then
+          [ -n "$held" ] && [[ ! "$updated" < "$held" ]] || held=$updated; continue
+        fi ;;
       *) put "$SEEN/$thread" "$updated"; continue ;;
     esac
     if ! id=$(job_id "$type" "$repo" "$number"); then
@@ -733,7 +751,9 @@ notifications() {
     fi
     put "$SEEN/$thread" "$updated"
   done <<< "$rows"
-  put "$STATE_DIR/notifications-since" "$(iso_at $((start - 3600)))"
+  next=$(iso_at $((start - 3600)))
+  [ -z "$held" ] || [[ ! "$held" < "$next" ]] || [[ "$held" < "$(iso_at $((start - 86400)))" ]] || next=$held
+  put "$STATE_DIR/notifications-since" "$next"
 }
 
 # Being added as a reviewer, seen directly: it also works when the notification was
@@ -758,14 +778,17 @@ review_requests() {
 # The user calls the runner by writing "@<own login>" personally. GitHub notifies nobody
 # about their own words, so read what this login wrote lately. Agents post under the same
 # login, but with the good-fellow marker; that marker is what keeps their posts from
-# starting jobs in a loop. Quotes and code do not call. Reviews and inline comments in
-# private repositories are only listed by the events feed, which can lag a little. Someone
+# starting jobs in a loop. Quotes and code do not call; a fence ends only at one at least as
+# long, and an inline span only at a run of as many backticks, within its paragraph.
+# Reviews and inline comments in private repositories are only listed by the events feed,
+# which can lag a little. Someone
 # else's edit makes a post theirs: GraphQL names the last editor, and the events feed
 # carries the text as the user first wrote it.
 CALLS='def call: ((.editor.login // "LOGIN") | ascii_downcase) == ("LOGIN" | ascii_downcase) and
     ((.body // "") | (contains("good-fellow:v1") | not) and
-     (gsub("(?s)```.*?```"; " ") | gsub("(?s)~~~.*?~~~"; " ") | gsub("(?m)^(    |\t).*$"; " ") |
-      gsub("``.*?``"; " ") | gsub("`[^`\n]*`"; " ") | gsub("(?m)^[ \t]*>.*$"; " ") |
+     (gsub("(?ms)^[ \t]{0,3}((`|~)\\2{2,}).*?(^[ \t]{0,3}\\1\\2*[ \t]*$|\\z)"; " ") |
+      gsub("(?m)^(    |\t).*$"; " ") | gsub("(?s)(`+)(?!`)((?!\n[ \t]*\n).)*?(?<!`)\\1(?!`)"; " ") |
+      gsub("(?m)^[ \t]*>.*$"; " ") |
       test("(^|[^A-Za-z0-9_/.-])@LOGIN($|[^A-Za-z0-9_/-])"; "i")));
   def row: select(call) | [.id, .at, (.url |
     capture("^https://[^/]+/(?<r>[^/]+/[^/]+)/(?<k>pull|issues|discussions)/(?<n>[0-9]+)") |
@@ -938,7 +961,9 @@ run_prompt() {
       fi
       log "$agent failed (status $status); falling back to $candidate with ${remaining}s left"
       # What the failed CLI started must not keep working beside its replacement.
-      [ -z "${GOOD_FELLOW_JOB:-}" ] || end_processes "${GOOD_FELLOW_JOB%@*}" "${GOOD_FELLOW_JOB##*@}" $$
+      # A dry run (an upgrade smoke test) inherits the job of the agent that started it.
+      [ -z "${GOOD_FELLOW_JOB:-}" ] || [ "${GOOD_FELLOW_DRY_RUN:-0}" = 1 ] ||
+        end_processes "${GOOD_FELLOW_JOB%@*}" "${GOOD_FELLOW_JOB##*@}" $$
     fi
     attempted="$attempted$candidate "; agent=$candidate; status=0
     log "agent CLI: $agent"

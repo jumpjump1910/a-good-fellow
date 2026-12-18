@@ -742,6 +742,9 @@ tick | says 'queued pr@acme@app@10 (timer)' || fail 'a wake-up time was ignored'
 rmdir "$(job_dir 10)/manual"
 tick | says 'started pr@acme@app@10' || fail 'a released claim kept the item waiting'
 settle; tick > /dev/null
+printf '%s\n' $((now + 3600)) > "$(job_dir 10)/wake-at"; tick > /dev/null
+assert_eq "$(cat "$(job_dir 10)/wake-at")" "$((now + 3600))"   # a later time waits
+rm -f "$(job_dir 10)/wake-at"
 
 # A busy machine delays a job and then runs it. 👀 still comes at once.
 notice 105 2099-01-01T00:00:00Z comment 5 > "$STUB_GH/notifications"
@@ -764,6 +767,9 @@ wait_status=0
 run_runner env GOOD_FELLOW_CAPACITY_WAIT_SECONDS=0 "$runner" wait-capacity > "$TEMP_ROOT/wait.out" || wait_status=$?
 assert_eq "$wait_status" 75   # heavy steps are let through one at a time
 # A grant from the slot before still counts, so two grants are never 1 second apart.
+# Staging and the runner must read the same slot: crossing into the next one would make
+# the staged grant two slots old, so start with at least three seconds left in it.
+while [ $(($(date +%s) % 10)) -gt 6 ]; do sleep 1; done
 rm -rf "${runner_state:?}/capacity-grants"; mkdir -p "$runner_state/capacity-grants/$(($(date +%s) / 10 - 1))"
 wait_status=0
 run_runner env GOOD_FELLOW_CAPACITY_WAIT_SECONDS=0 "$runner" wait-capacity > "$TEMP_ROOT/wait.out" || wait_status=$?
@@ -784,7 +790,10 @@ printf '%s\n' $((now - 3601)) > "$runner_state/sweep-last"
 # 👀 records stay while their PR is open, even one no search lists, and go with it.
 mkdir -p "$runner_state/acked/pr@acme@app@99" "$runner_state/acked/pr@acme@app@98"
 : > "$runner_state/acked/pr@acme@app@99/IC_x"; : > "$runner_state/acked/pr@acme@app@98/IC_y"
+# A record an older runner wrote without the newest field still matches, and gains it.
+legacy_fp=$(cut -f 3 "$STUB_GH/item-1"); printf '%s\n' "${legacy_fp%,*}" > "$(job_dir 1)/handled"
 tick | says 'sweep: 2 unhandled item(s) queued' || fail 'the sweep did not find exactly the missed items'
+assert_eq "$(cat "$(job_dir 1)/handled")" "$legacy_fp"
 settle; tick > /dev/null; settle; tick > /dev/null; settle
 assert_eq "$(sort "$STUB_GH/ran" | tr '\n' ' ')" '2 7 '
 [ -f "$(job_dir 6)/handled" ] || fail 'a settled item was not recorded'
@@ -915,14 +924,15 @@ if command -v jq >/dev/null 2>&1; then
       editor: (if $e == "" then null else {login: $e} end), url: "https://github.com/acme/app/pull/8#discussion_r1"} | row'
   }
   called=$'n\tt\tpr\tacme/app\t8\thttps://github.com/acme/app/pull/8#discussion_r1'
-  for body in '@viewer please look' '请@Viewer看下' $'> earlier words\n@viewer, and this?' '``code``, then @viewer'; do
+  for body in '@viewer please look' '请@Viewer看下' $'> earlier words\n@viewer, and this?' '``code``, then @viewer' \
+    $'a `b\n\nnew paragraph @viewer`'; do
     assert_eq "$(called_by "$body")" "$called"
   done
   assert_eq "$(called_by '@viewer please look' Viewer)" "$called"
   assert_eq "$(called_by '@viewer please look' maintainer)" ''   # someone else's edit
   for body in 'no mention' '> @viewer quoted' 'run `@viewer`' $'```\n@viewer\n```' $'~~~\n@viewer\n~~~' \
     $'text\n\n    @viewer indented' 'a ``x ` @viewer`` b' '@viewer2 hi' '@viewer-x hi' 'me@viewer.com' \
-    $'@viewer done\n<!-- good-fellow:v1 -->'; do
+    $'@viewer done\n<!-- good-fellow:v1 -->' $'````\n```\n@viewer\n```\n````' $'see `multi\n@viewer` here'; do
     assert_eq "$(called_by "$body")" ''
   done
 
@@ -949,6 +959,18 @@ if command -v jq >/dev/null 2>&1; then
   assert_eq "$(row_of '.data.repository.x.viewerDidAuthor = true | .data.repository.x.potentialMergeCommit.statusCheckRollup.state = "FAILURE"' | cut -d , -f 6)" 'failing'
   assert_eq "$(row_of '.data.repository.x.timelineItems.nodes = [{"createdAt":"2026-01-03T00:00:00Z","requestedReviewer":{"__typename":"User","login":"viewer"}}]' 10)" '-'
   assert_eq "$(row_of '.data.repository.x.reviewRequests.nodes = [] | .data.repository.x.assignees = {"nodes":[{"login":"viewer"}]}' | cut -d , -f 3)" 'true'
+  # Without a test-merge rollup, a green HEAD wakes the review that a pending one could not.
+  assert_eq "$(row_of '.data.repository.x.potentialMergeCommit = null' | cut -d , -f 6)" 'green'
+  assert_eq "$(row_of '.data.repository.x.potentialMergeCommit = null | .data.repository.x.commits.nodes[0].commit.statusCheckRollup.state = "PENDING"' | cut -d , -f 6)" '-'
+  # An own PR is settled only while no unresolved thread ends with somebody else's words.
+  own_pr='.data.repository.x.viewerDidAuthor = true'
+  thread='{"isResolved":false,"comments":{"nodes":[{"id":"RC_t","viewerDidAuthor":VDA,"createdAt":"2025-12-15T00:00:00Z","lastEditedAt":null,"author":{"__typename":"User"},"body":"x","reactionGroups":[]}]}}'
+  assert_eq "$(row_of "$own_pr" 4)" 'true'
+  assert_eq "$(row_of "$own_pr | .data.repository.x.reviewThreads.nodes = [${thread/VDA/false}]" 4)" 'false'
+  assert_eq "$(row_of "$own_pr | .data.repository.x.reviewThreads.nodes = [${thread/VDA/true}]" 4)" 'true'
+  # 👀 goes on the words heard last: a person's edit of an older comment counts, a bot's does not.
+  assert_eq "$(row_of . 8)" 'IC_a'
+  assert_eq "$(row_of '.data.repository.x.comments.nodes += [{"id":"IC_old","viewerDidAuthor":false,"createdAt":"2025-11-01T00:00:00Z","lastEditedAt":"2026-01-07T00:00:00Z","author":{"__typename":"User"},"body":"x","reactionGroups":[]}]' 8)" 'IC_old'
 else
   printf 'runtime state tests: jq not found; skipped the self-mention and fingerprint filter checks\n' >&2
 fi
@@ -1037,11 +1059,12 @@ mkdir -p "$TEMP_ROOT/acked-state/acked" "$TEMP_ROOT/acked-bin"
 mkdir -p "$TEMP_ROOT/acked-state/acked/pr@acme@app@1" "$TEMP_ROOT/acked-state/acked/pr@acme@app@2"
 : > "$TEMP_ROOT/acked-state/acked/pr@acme@app@1/IC_receipt"
 : > "$TEMP_ROOT/acked-state/acked/pr@acme@app@2/IC_elsewhere"
+: > "$TEMP_ROOT/acked-state/acked/IC_legacy"   # flat, as the runner of #38 wrote it
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s"\nexit 1\n' "$TEMP_ROOT/guard-args" > "$TEMP_ROOT/acked-bin/gh"
 chmod +x "$TEMP_ROOT/acked-bin/gh"
 PATH="$TEMP_ROOT/acked-bin:$PATH" GOOD_FELLOW_STATE_DIR="$TEMP_ROOT/acked-state" \
   "$GUARD" snapshot acme app 1 > /dev/null 2>&1 || true
-assert_eq "$(grep -cF '["IC_receipt"] | index([$id]) == null' "$TEMP_ROOT/guard-args")" 2
+assert_eq "$(grep -cF '["IC_receipt","IC_legacy"] | index([$id]) == null' "$TEMP_ROOT/guard-args")" 2
 # A record written while the request runs may stand for a 👀 the response already shows:
 # the guard asks again with it included.
 cat > "$TEMP_ROOT/acked-bin/gh" <<GH_ACKED_RACE
