@@ -314,42 +314,12 @@ For a concrete CI failure, inspect the failing job/log and its relationship to t
 diff. `gh run view --log-failed` comes back empty for older or archived runs; when it
 does, fall back to `gh api "repos/<owner>/<repo>/actions/jobs/<job-databaseId>/logs" |
 tail -200` before concluding anything — an empty log is missing evidence, never proof
-of an infrastructure failure.
-
-**Follow failing CI on your own PR through recovery.** A comment, a rerun request,
-an issue, and a clean agent exit are not proof of recovery. Recheck the live run,
-attempts, logs, current HEAD and base even when a previous comment explained the
-failure. Never claim success until the required checks pass on the current revision.
-
-- Fix a regression introduced by the PR on its branch, subject to the shared-head
-  rule below. For a suspected transient failure, retry failed jobs once per HEAD
-  and failure after checking attempt history. Do not restart a pending run or
-  reset the retry count on another tick. Inspect a repeated failure for a
-  reproducible defect, including a race in the test itself.
-- When a concrete, independently fixable failure also exists on the base, repair
-  it separately against that base using `create-pr` and the target repository's
-  delivery rules. First check the current base, issue links, open and merged PRs
-  and prior replies. Reuse an existing fix. Coordinate parallel jobs with the same
-  deterministic branch per issue (or failing test if no issue), a separate
-  worktree and plain pushes. On collision re-read the remote and reuse its work.
-  Preserve the failing assertion and test the repair. Do not modify unrelated
-  production code, weaken checks, or merge a PR. Link the dependency once on the
-  original PR with the exact failure and next step.
-- While waiting for a separate fix, check its state on each revisit. Once the fix
-  is in the current base, verify it there and check whether the original HEAD
-  contains it. If missing on an ordinary own branch, merge the freshly fetched
-  base into the verified HEAD using the conflict procedure below, **keeping a
-  clean merge in this case**. Test, revalidate, plain-push and verify the remote
-  tip. Never push to a shared head. Check the new CI run, not the obsolete one.
-- If the cause is still unknown or an external dependency, permissions, or a
-  repository rule prevents repair, state the evidence and exact missing action
-  once. Keep the task pending for follow-up. For reruns, outstanding repair PRs
-  and pending verification, record the run URL, attempt, repair link if any and
-  next check in the job report. Use the existing `wake-at` (§9) for a pending
-  run or new push (10 minutes), and rely on the hourly sweep for unchanged
-  failures. Do not duplicate comments, PRs or retries on a revisit. Save unfinished
-  implementation in the normal handoff. Never record feedback coverage for an
-  unverified fix.
+of an infrastructure failure. Treat a confirmed CI defect like any other bug.
+Fix regressions introduced by this PR on its branch, subject to the shared-head
+rule below. For an independent defect already on the base, including a flaky
+test, reuse an existing fix or open a separate PR against the base with `create-pr`.
+Retry a suspected transient failure once. If it recurs, investigate and fix the
+cause when possible. If blocked, explain why with the failing step and log evidence.
 
 Judge every unresolved reviewer/Copilot item on
 code: fix real issues, or reply with a concrete explanation; only then resolve it.
@@ -371,8 +341,8 @@ handful of bad rows is not a reason to scan a table every few seconds.
 A conflict on the user's own PR is work to do, not a gate to wait on: GitHub runs no
 `pull_request` checks while it lasts, so waiting never clears it. Merge the base in,
 resolve it, and push. Never rebase a published branch (conventions §3). This applies
-to `CONFLICTING` and the verified CI dependency above. `UNKNOWN` means GitHub is
-still computing. Being behind alone does not justify a merge.
+only to `CONFLICTING`; `UNKNOWN` means GitHub is still computing, and a branch that is
+merely behind its base gets no merge commit.
 
 In the detached worktree at the snapshot HEAD, with `BASE_BRANCH` set to the ledger's
 `baseRefName`:
@@ -389,8 +359,7 @@ git -C <worktree> log --oneline "$FORK..$BASE_TIP" -- <path>   # why the base ch
 git -C <worktree> log --oneline "$FORK..HEAD" -- <path>        # why this PR changed it
 ```
 
-If a reported conflict merges cleanly, abort it and recapture the stale snapshot.
-For a verified CI dependency, keep the clean merge and continue at step 2.
+If the merge applies without conflicts, abort it and recapture: the snapshot was stale.
 
 1. For every conflicting path, learn what each side was for from its commits and, when
    they do not say, the PRs behind them. Write a result that keeps both intents. Never
@@ -404,8 +373,7 @@ For a verified CI dependency, keep the clean merge and continue at step 2.
    PR's change and nothing else, so nothing the base gained was dropped.
 3. Run the repository's checks for the paths both sides touched. Only then commit the
    merge with `commit -F <message-file>`, run `verify-external` as before every push, push
-   it, and comment with the merge SHA and the repair it incorporates or the conflicting
-   paths and how each was resolved.
+   it, and comment with the merge SHA, the conflicting paths, and how each was resolved.
    Until then it stays uncommitted.
 
 An unfinished merge is carried across ticks as a plan, never as a patch or a tree: a
@@ -548,8 +516,12 @@ providers is still started now (§1) and carried across ticks as "Fixes larger t
 tick" describes. When the head is a shared integration branch, the fix goes through the
 separate PR above instead of this push.
 
-**Existing PR branches.** Never rebase a published branch. Merge its base only
-to resolve a conflict or bring in a verified CI repair as described above. Otherwise
+**create-pr's base-sync step does not apply here.** That step exists because a branch
+about to become a *new* PR must not open behind its base. This branch is already the
+head of an open PR: rebasing it onto a newer base would rewrite published history and
+need a force-push (conventions §3 and §6), and merging the base in when nothing
+conflicts would add a merge commit to the user's PR that nobody asked for. Only a real
+conflict justifies that merge, as "Merge conflicts with the base" describes. Otherwise
 push only what the fix itself changed, from the exact snapshot HEAD.
 
 Push before claiming a fix. Before every push, comment, reply, or thread resolution,

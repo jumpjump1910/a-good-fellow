@@ -23,9 +23,8 @@ When you get a notification on a PR, issue, or Discussion, are added as a review
   or dies is retried until it succeeds. Nothing is skipped.
 
 Once an hour a sweep compares everything open that involves you with what was already
-handled. It starts jobs for missed changes and revisits your open, non-draft PRs while
-CI is failing. A repeat visit checks for a repair or a changed blocker without repeatedly
-rerunning the same failed checks. The sweep also catches new conflicts and CI turning green.
+handled, and starts jobs only for what was missed. It also catches what GitHub does not
+notify about, such as a new merge conflict or CI turning green.
 
 A job runs the skill for its item, then **reply-notifications**:
 

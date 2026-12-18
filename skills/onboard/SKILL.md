@@ -249,7 +249,7 @@ Requirements the generated script must satisfy:
   older handoff untouched counts as a failure, so it cannot spin.
 - **Hourly sweep for what was missed**: compare every open PR and Discussion involving the
   user, and every assigned issue, with the state recorded when its last job finished.
-  Queue changed items and any own PR still failing CI. The sweep itself uses no model tokens. It also finds
+  Queue only the ones that differ. The sweep itself uses no model tokens. It also finds
   work GitHub sends no notification for: a new conflict, failing CI on the user's PR, or
   CI turning green on a PR that awaits approval.
 - **PATH**: cron strips the environment — rebuild a PATH covering `$HOME/.local/bin`,
@@ -837,7 +837,7 @@ self_mentions() {
 }
 
 # Hourly safety net. It runs no agent itself: it compares every open item with the state
-# of its last finished job and revisits authored PRs with failing CI. This is also what
+# of its last finished job and queues only those nobody has handled. This is also what
 # notices work that sends no notification: a conflict, red CI, or CI turning green.
 sweep() {
   local now last since type query rows repo number fp settled draft rest id failed=0 queued=0 owner dir open=" "
@@ -849,14 +849,7 @@ sweep() {
     while IFS=$'\t' read -r repo number fp settled draft rest; do
       id=$(job_id "$type" "$repo" "$number") || continue
       open="$open$id "
-      idle "$id" && [ "$draft" = false ] || continue
-      # Only an authored PR can have gate=failing. A clean agent exit records
-      # the notification fingerprint for echo suppression, never CI recovery.
-      # Revisit on the sweep, without replaying notifications every minute.
-      if [[ "$type" = pr && "$fp" =~ ^([^,]*,){5}failing(,|$) ]]; then
-        enqueue "$id" sweep; queued=$((queued + 1)); continue
-      fi
-      ! already_handled "$JOBS/$id" "$fp" || continue
+      idle "$id" && [ "$draft" = false ] && ! already_handled "$JOBS/$id" "$fp" || continue
       # A PR whose thread shows our side had the last word is recorded unseen. An issue
       # or a Discussion has outcomes only its own skill can judge, so it runs once.
       if [ "$type" = pr ] && [ "$settled" = true ] && [ ! -f "$JOBS/$id/handled" ]; then
@@ -1034,10 +1027,7 @@ current deployment active. No user is present: never wait for input."
     if row=$(item_row "$type" "$owner/$repo" "$number") && [ -n "$row" ]; then put "$DIR/fp" "$(printf '%s' "$row" | cut -f 3)"; fi
     PROMPT="You are running one unattended good-fellow job on behalf of the user.
 
-Target: $type $owner/$repo number $number. Work on this target only, including
-a separate repair PR required by process-prs §2A for this target. For a failing
-own PR, follow its CI repair through verification or record the concrete blocker.
-A comment or a failed rerun alone does not resolve a failing check.
+Target: $type $owner/$repo number $number. Work on this target only.
 
 First read $REPO_DIR/docs/conventions.md and ~/.good-fellow/instruction.md and obey both
 throughout. This is a targeted run as defined in conventions §9: other jobs are running on
