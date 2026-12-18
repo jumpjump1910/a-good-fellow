@@ -399,12 +399,12 @@ processes_of() {  # ID EPOCH
     ps axeww -o pid=,command= 2>/dev/null | awk -v tag="$1@$2" 'index($0 " ", " GOOD_FELLOW_JOB=" tag " ") {print $1}'
   fi
 }
-end_processes() {  # ID EPOCH; whatever is left of a run, before the item can run again
+end_processes() {  # ID EPOCH [PID to keep]; what is left of a run, before the item runs again
   local pids
-  pids=$(processes_of "$1" "$2"); [ -n "$pids" ] || return 0
+  pids=$(processes_of "$1" "$2" | grep -vx "${3:-0}" || true); [ -n "$pids" ] || return 0
   log "ending $(printf '%s\n' "$pids" | wc -l | tr -d ' ') process(es) left by $1"
   kill $pids 2>/dev/null || true; sleep 3
-  pids=$(processes_of "$1" "$2"); [ -z "$pids" ] || kill -9 $pids 2>/dev/null || true
+  pids=$(processes_of "$1" "$2" | grep -vx "${3:-0}" || true); [ -z "$pids" ] || kill -9 $pids 2>/dev/null || true
 }
 
 # --- machine capacity ---------------------------------------------------------
@@ -472,7 +472,7 @@ FIELDS_pr="fragment F on PullRequest{$SUBJECT isDraft headRefOid baseRefName mer
     requestedReviewer{__typename ... on User{login}}}}}
   reviewRequests(first:50){nodes{requestedReviewer{__typename ... on User{login}}}}
   comments(last:30){nodes{$TALK}} reviews(last:30){nodes{$REVIEW}}
-  reviewThreads(last:60){nodes{comments(last:1){nodes{$TALK}}}}
+  reviewThreads(last:100){nodes{isResolved comments(last:1){nodes{$TALK}}}}
   commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}}}"
 FIELDS_issue="fragment F on Issue{$SUBJECT assignees(first:20){nodes{login}} comments(last:30){nodes{$TALK}}}"
 FIELDS_discussion="fragment F on Discussion{$SUBJECT comments(last:30){nodes{$TALK replies(last:10){nodes{$TALK}}}}}"
@@ -511,7 +511,10 @@ ROWS='.data.viewer.login as $me |
   ({CONFLICTING:"C",UNKNOWN:"U"}[.mergeable // ""] // "N") as $conflict |
   (if .viewerDidAuthor then (if $red then "failing" else "-" end)
    else (if $green or (.headRefOid | not) then "green" else "-" end) end) as $gate |
-  (if .headRefOid and .viewerDidAuthor then $mine >= ($other.createdAt // "") and $conflict != "C" and $gate == "-"
+  ([.reviewThreads.nodes[]? | select((.isResolved | not) and
+     ((.comments.nodes[-1].viewerDidAuthor // true) | not))] | length) as $open_threads |
+  (if .headRefOid and .viewerDidAuthor then $mine >= ($other.createdAt // "") and $conflict != "C" and $gate == "-" and
+     $open_threads == 0
    else $mine != "" and $mine >= ($other.createdAt // "") and $mine >= ($commit.committedDate // "") and ($asked | not) end) as $settled |
   [.repository.nameWithOwner, .number,
    ([.headRefOid // "-", (.isDraft // false), $asked, $heard, $conflict, $gate, .baseRefName // "-"] | map(tostring) | join(",")),
@@ -520,7 +523,8 @@ ROWS='.data.viewer.login as $me |
 search_rows() {  # TYPE QUERY
   local fields="FIELDS_$1" kind=ISSUE
   [ "$1" != discussion ] || kind=DISCUSSION
-  github graphql --paginate -f q="$2" -f query="query(\$q:String!,\$endCursor:String){viewer{login}
+  # The whole paged search shares one timeout; five of them still end inside the tick limit.
+  $(timeout_cmd_for 100) gh api graphql --paginate -f q="$2" -f query="query(\$q:String!,\$endCursor:String){viewer{login}
     search(query:\$q,type:$kind,first:10,after:\$endCursor){pageInfo{hasNextPage endCursor} nodes{...F}}} ${!fields}" --jq "$ROWS"
 }
 item_row() {  # TYPE OWNER/REPO NUMBER
@@ -538,6 +542,9 @@ same_state() {  # OLD NEW
     if (b[3] == "false") a[3] = "false"
     if (a[5] == "U") a[5] = "N"
     if (b[5] == "U") b[5] = a[5]
+    # A thread shows only its last comment, so our reply can hide older words: newest
+    # words that went back in time are not news.
+    if (b[4] < a[4]) b[4] = a[4]
     for (k = 1; k <= n; k++) if (a[k] "" != b[k] "") exit 1
   }'
 }
@@ -556,14 +563,17 @@ acknowledge() {  # subject|latest ROW JOB_ID
   if [ "$1" = latest ] && [ "$latest" != - ]; then target=$latest; eyed=$latest_eyed
   else target=$subject; eyed=$subject_eyed
   fi
-  [ "$eyed" = true ] || leave_eyes "$target" "$repo#$number" "$3"
+  leave_eyes "$target" "$repo#$number" "$3" "$eyed"
 }
-leave_eyes() {  # NODE_ID LABEL JOB_ID
+# The record is written even when 👀 is already there: an earlier job may have judged an
+# older version of the comment and removed its record.
+leave_eyes() {  # NODE_ID LABEL JOB_ID [already-eyed]
   case "$1" in ''|*[!A-Za-z0-9_=-]*) return 0 ;; esac
   case "$3:$1" in
     pr@*:PR_*|pr@*:PRR_*) ;;
     pr@*) mkdir -p "$ACKED/$3"; : > "$ACKED/$3/$1" ;;
   esac
+  [ "${4:-false}" != true ] || return 0
   github graphql -f id="$1" -f query='mutation($id:ID!){addReaction(input:{subjectId:$id,content:EYES}){reaction{content}}}' \
     >/dev/null 2>&1 || log "WARNING: could not leave 👀 on $2"
 }
@@ -605,6 +615,7 @@ idle() { [ ! -f "$JOBS/$1/pending" ] && [ ! -f "$JOBS/$1/running" ]; }
 
 # What a clean exit left behind: "progress" continues at once, "stuck" saved nothing
 # new and backs off, "parked" waits for something outside and is retried by the sweep.
+# A reviewed handoff the run just saved is a review that had no time left to be posted.
 leftover() {  # ID
   local type owner repo number file phase=reviewing
   IFS=@ read -r type owner repo number <<< "$1"
@@ -615,14 +626,15 @@ leftover() {  # ID
     *) return 0 ;;
   esac
   [ -e "$file" ] || return 0
-  if [ "$phase" != reviewing ]; then echo parked
+  if [ "$phase" = blocked ]; then echo parked
   elif [ -n "$(find "$file" -newer "$JOBS/$1/started" 2>/dev/null | head -1)" ]; then echo progress
+  elif [ "$phase" = reviewed ]; then echo parked
   else echo stuck
   fi
 }
 
 reap() {
-  local dir id pid ident since status rest attempts delay now file at
+  local dir id pid ident since status rest attempts delay now file at early
   # A skill that has to look again later (conventions §9) leaves an epoch in wake-at.
   for file in "$JOBS"/*/wake-at; do
     at=$(cat "$file" 2>/dev/null || true)
@@ -644,7 +656,15 @@ reap() {
     status=$(cat "$dir/exit" 2>/dev/null || echo died)
     end_processes "$id" "$since"
     rest=""; [ "$status" != 0 ] || rest=$(leftover "$id")
-    if [ "$status" = 0 ] && [ "$rest" != stuck ]; then
+    # Saving work while most of the budget is unused is the early stop process-prs
+    # forbids; the third such run in a row backs off like a failure.
+    if [ "$rest" = progress ] && [ $((now - since)) -lt $((MAX_RUNTIME / 2)) ]; then
+      early=$(($(cat "$dir/early" 2>/dev/null || echo 0) + 1)); put "$dir/early" "$early"
+      [ "$early" -lt 3 ] || rest="ended early $early times in a row"
+    else
+      rm -f "${dir:?}/early"
+    fi
+    if [ "$status" = 0 ] && { [ -z "$rest" ] || [ "$rest" = progress ] || [ "$rest" = parked ]; }; then
       rm -f "${dir:?}/attempts" "${dir:?}/not_before"
       case "$rest" in
         progress) log "$id saved partial work; continuing"; enqueue "$id" continue ;;
@@ -801,6 +821,7 @@ sweep() {
   done <<EOF
 pr|is:pr is:open archived:false involves:$ME
 pr|is:pr is:open archived:false review-requested:$ME
+pr|is:pr is:open archived:false reviewed-by:$ME
 issue|is:issue is:open archived:false assignee:$ME
 discussion|mentions:$ME updated:>=$since
 EOF
@@ -916,6 +937,8 @@ run_prompt() {
         log "$agent failed (status $status); ${remaining}s left is too little to restart"; break
       fi
       log "$agent failed (status $status); falling back to $candidate with ${remaining}s left"
+      # What the failed CLI started must not keep working beside its replacement.
+      [ -z "${GOOD_FELLOW_JOB:-}" ] || end_processes "${GOOD_FELLOW_JOB%@*}" "${GOOD_FELLOW_JOB##*@}" $$
     fi
     attempted="$attempted$candidate "; agent=$candidate; status=0
     log "agent CLI: $agent"
@@ -1021,13 +1044,23 @@ fi
 
 # A sweep of the pre-event runner may still be finishing right after an upgrade; it
 # assumes nobody else touches the handoffs, so let it end first. Once it is gone, its PID
-# file goes too: a later job or tick given the same PID would look like it.
+# file goes too: a later job or tick given the same PID would look like it. Its own stale
+# lock recovery no longer runs, so one still there after six hours hangs and is ended,
+# with its process group when it leads one (cron starts each run in its own).
 for OLD_LOCK in "$STATE_DIR/.lock.pid" "$STATE_DIR/.lock.d/pid"; do
   [ -f "$OLD_LOCK" ] || continue
   OLD_PID=$(head -1 "$OLD_LOCK")
   case "$OLD_PID:$(ps -o args= -p "${OLD_PID:-0}" 2>/dev/null)" in
     "$$:"*) ;;
-    *run-good-fellow.sh) log "an older sweep (PID $OLD_PID) is still finishing; waiting for it"; exit 0 ;;
+    *run-good-fellow.sh)
+      if [ $(($(epoch) - $(mtime_of "$OLD_LOCK"))) -lt 21600 ]; then
+        log "an older sweep (PID $OLD_PID) is still finishing; waiting for it"; exit 0
+      fi
+      log "ERROR: an older sweep (PID $OLD_PID) has held its lock for over 6 hours; ending it"
+      if [ "$(ps -o pgid= -p "$OLD_PID" 2>/dev/null | tr -d ' ')" = "$OLD_PID" ]; then kill -- "-$OLD_PID" 2>/dev/null || true
+      else kill "$OLD_PID" 2>/dev/null || true
+      fi
+      exit 0 ;;
   esac
   rm -f "${OLD_LOCK:?}"
 done

@@ -2,6 +2,8 @@
 set -Eeuo pipefail
 
 ROOT=$(CDPATH='' cd "$(dirname "$0")/.." && pwd -P)
+# The fixtures set what they need; settings inherited from a live job would change them.
+for inherited in $(env | sed -n 's/^\(GOOD_FELLOW_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$inherited"; done
 QUEUE="$ROOT/skills/process-prs/scripts/pr-queue.sh"
 HANDOFF="$ROOT/skills/process-prs/scripts/pr-handoff.sh"
 GUARD="$ROOT/skills/process-prs/scripts/pr-review-guard.sh"
@@ -855,7 +857,28 @@ rm -f "$STUB_GH/handoff"
 tick | says 'pr@acme@app@1 saved partial work; continuing' || fail 'partial work was not continued'
 settle; touch -t 200001010000 "$handoff_file"
 tick | says 'pr@acme@app@1 failed (status 0, stuck, attempt 1)' || fail 'an untouched handoff kept spinning'
-rm -f "$handoff_file"
+rm -f "$handoff_file" "$(job_dir 1)/pending" "$(job_dir 1)/not_before" "$(job_dir 1)/attempts"
+# A reviewed handoff the run just saved had no time left to post: continue at once. One
+# from an earlier run waits for the sweep.
+sed -e 's/^owner$/acme/' -e 's/^repi$/app/' -e '4s/.*/1/' -e '8s/.*/reviewed/' "$dup_new" > "$STUB_GH/handoff"
+notice 101 2099-01-01T03:10:00Z comment 1 > "$STUB_GH/notifications"
+tick > /dev/null; settle
+touch -t 209901010000 "$handoff_file"; rm -f "$STUB_GH/handoff"
+tick | says 'pr@acme@app@1 saved partial work; continuing' || fail 'a review that missed its post waited'
+settle; touch -t 200001010000 "$handoff_file"
+tick | says 'pr@acme@app@1 is waiting on something outside' || fail 'an old reviewed handoff was rerun'
+# A run that saves work and ends early, three times in a row, backs off.
+sed -e 's/^owner$/acme/' -e 's/^repi$/app/' -e '4s/.*/1/' "$dup_new" > "$STUB_GH/handoff"
+notice 101 2099-01-01T03:20:00Z comment 1 > "$STUB_GH/notifications"
+tick > /dev/null; settle
+for _ in 1 2; do
+  touch -t 209901010000 "$handoff_file"
+  tick | says 'pr@acme@app@1 saved partial work; continuing' || fail 'partial work was not continued'
+  settle
+done
+touch -t 209901010000 "$handoff_file"
+tick | says 'ended early 3 times in a row' || fail 'a job that keeps stopping early kept restarting'
+rm -f "$STUB_GH/handoff" "$handoff_file" "$(job_dir 1)/pending" "$(job_dir 1)/not_before" "$(job_dir 1)/attempts" "$(job_dir 1)/early"
 
 # Our own post moves the notification, which is no reason to run again. A renewed review
 # request later, with the same fingerprint, is one, and so is someone else's new comment.
@@ -956,6 +979,16 @@ tick > /dev/null; settle; tick > /dev/null
 assert_eq "$(cat "$STUB_GH/called")" '8 https://x.test/IC_call3'
 [ ! -e "$(job_dir 8)/calls" ] && [ ! -e "$(job_dir 8)/calls.run" ] || fail 'an answered call was kept'
 
+# Fingerprints: words our reply hid are no news, new words are, and a record written
+# before the base branch was a field still matches.
+same_state_def=$(awk '/^same_state\(\) \{/ {emit=1} emit {print} emit && /^}$/ {exit}' "$runner")
+eval "$same_state_def"
+same_state 'h,false,false,2026-01-05T00:00:00Z,N,-,main' 'h,false,false,2026-01-01T00:00:00Z,N,-,main' ||
+  fail 'words hidden by our reply looked new'
+! same_state 'h,false,false,2026-01-01T00:00:00Z,N,-,main' 'h,false,false,2026-01-05T00:00:00Z,N,-,main' ||
+  fail 'new words looked old'
+same_state 'h,false,false,t,N,-' 'h,false,false,t,N,-,main' || fail 'an older record looked changed'
+
 # A live tick is left alone, a dead one is replaced, and an old-style sweep that is
 # still finishing after an upgrade is waited for.
 mkdir "$runner_state/tick.lock"
@@ -986,6 +1019,16 @@ printf '%s\n' "$reused" > "$runner_state/.lock.pid"
 rm -f "$runner_state/last-tick"; tick > /dev/null
 [ -f "$runner_state/last-tick" ] && [ ! -e "$runner_state/.lock.pid" ] || fail 'a reused PID blocked the runner'
 kill "$reused"; wait "$reused" 2>/dev/null || true
+# One that has held its lock for six hours hangs, and is ended.
+bash "$TEMP_ROOT/old-sweep/run-good-fellow.sh" &
+old_sweep=$!
+printf '%s\n' "$old_sweep" > "$runner_state/.lock.pid"; touch -t 200001010000 "$runner_state/.lock.pid"
+tick | says 'held its lock for over 6 hours' || fail 'a hung old sweep blocked the runner'
+for _ in $(seq 1 30); do kill -0 "$old_sweep" 2>/dev/null || break; sleep 0.1; done
+! kill -0 "$old_sweep" 2>/dev/null || fail 'the hung old sweep was left running'
+wait "$old_sweep" 2>/dev/null || true
+tick > /dev/null
+[ ! -e "$runner_state/.lock.pid" ] || fail 'the ended sweep left its PID file behind'
 unset GOOD_FELLOW_MAX_LOAD_PERCENT GOOD_FELLOW_MIN_AVAILABLE_MB GOOD_FELLOW_MAX_JOBS
 
 # 👀 left by the runner does not count as judged: the guard hands the recorded ids to
@@ -999,6 +1042,18 @@ chmod +x "$TEMP_ROOT/acked-bin/gh"
 PATH="$TEMP_ROOT/acked-bin:$PATH" GOOD_FELLOW_STATE_DIR="$TEMP_ROOT/acked-state" \
   "$GUARD" snapshot acme app 1 > /dev/null 2>&1 || true
 assert_eq "$(grep -cF '["IC_receipt"] | index([$id]) == null' "$TEMP_ROOT/guard-args")" 2
+# A record written while the request runs may stand for a 👀 the response already shows:
+# the guard asks again with it included.
+cat > "$TEMP_ROOT/acked-bin/gh" <<GH_ACKED_RACE
+#!/usr/bin/env bash
+if [ ! -e "$TEMP_ROOT/acked-state/acked/pr@acme@app@1/IC_late" ]; then
+  : > "$TEMP_ROOT/acked-state/acked/pr@acme@app@1/IC_late"; exit 0
+fi
+printf '%s\n' "\$@" > "$TEMP_ROOT/guard-args"; exit 1
+GH_ACKED_RACE
+PATH="$TEMP_ROOT/acked-bin:$PATH" GOOD_FELLOW_STATE_DIR="$TEMP_ROOT/acked-state" \
+  "$GUARD" snapshot acme app 1 > /dev/null 2>&1 || true
+grep -qF '"IC_late"' "$TEMP_ROOT/guard-args" || fail 'the guard kept a snapshot taken while a 👀 was recorded'
 
 # Run the exact deployment-retention block from onboard against controlled names.
 for suffix in 1 2 3 4 5; do

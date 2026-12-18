@@ -465,11 +465,18 @@ acked_ids() {  # OWNER REPO NUMBER: this PR's records only, so the list stays sm
   printf '%s' "$ids"
 }
 
+# The runner records a comment before it leaves 👀 there. A record that appears while the
+# request runs may belong to a 👀 the response already shows, so the request is repeated.
 query_pull_request() {
-  local filter=${FILTER/@REVIEW_CURSORS@/$5}
-  filter=${filter//@ACKED@/$(acked_ids "$1" "$2" "$3")}
-  gh api graphql -f query="${QUERY/@REVIEW_PAGES@/$4}" -f o="$1" -f r="$2" -F n="$3" \
-    --jq "$filter" > "$SNAPSHOT_CORE_TEMP" 2> "$SNAPSHOT_ERR_TEMP"
+  local filter=${FILTER/@REVIEW_CURSORS@/$5} acked tries=0
+  while :; do
+    acked=$(acked_ids "$1" "$2" "$3")
+    gh api graphql -f query="${QUERY/@REVIEW_PAGES@/$4}" -f o="$1" -f r="$2" -F n="$3" \
+      --jq "${filter//@ACKED@/$acked}" > "$SNAPSHOT_CORE_TEMP" 2> "$SNAPSHOT_ERR_TEMP" || return $?
+    [ "$(acked_ids "$1" "$2" "$3")" != "$acked" ] || return 0
+    tries=$((tries + 1))
+    [ "$tries" -lt 3 ] || { printf 'pr-review-guard: acknowledgements kept changing\n' > "$SNAPSHOT_ERR_TEMP"; return 1; }
+  done
 }
 
 snapshot_state() {
