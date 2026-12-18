@@ -225,15 +225,17 @@ Requirements the generated script must satisfy:
   Search with the explicit login: Discussion search does not understand `@me` and returns
   other people's threads.
 - **No echo**: our own review or reply moves the notification as well. Do not start a job
-  for an update that is no newer than our own last post when nothing else changed.
+  for an update that is no newer than our own last post when nothing else changed and no
+  review was requested after that post.
 - **Called by the user**: also start a job when the user personally writes `@<own login>`
   in a comment, review, or description. GitHub sends no notification for that, so read
   the login's own recent posts. Only posts without the good-fellow marker count, or the
-  agents' replies would start jobs forever. Hand the job the exact URLs, and keep them
-  until a run finishes.
+  agents' replies would start jobs forever, and only posts nobody else edited. Hand the
+  job the exact URLs, and keep them until a run finishes.
 - **Immediate 👀**: react as soon as an event is queued, before any waiting, on the
   newest comment or review from someone else, or on the PR/issue itself for a review
-  request or assignment. Write the comment's node id to `acked/` **before** reacting.
+  request or assignment. Write a PR comment's node id to `acked/<job id>/` **before**
+  reacting, and keep it until a job judged the comment or the PR closed.
   `pr-review-guard.sh` reads 👀 as "this comment was judged" and would otherwise approve
   past a comment nobody has read.
 - **Wait for capacity, never drop**: start a job only when memory, load, and the job
@@ -440,13 +442,19 @@ has_capacity() {
 
 # One call waits at most 90s, inside every agent's command timeout; the job calls again
 # until it gets 0 or its own stop time arrives. Grants are 10s apart: waiting jobs all
-# see the same quiet moment, and starting their builds together would end it.
+# see the same quiet moment, and starting their builds together would end it. Each
+# 10-second slot holds one grant, and a slot right after a granted one holds none. mkdir
+# has one winner, and no grant is removed while it could still count.
 if [ "${1:-}" = wait-capacity ]; then
-  GRANT="$STATE_DIR/capacity-grant.d"; give_up=$(($(epoch) + ${GOOD_FELLOW_CAPACITY_WAIT_SECONDS:-90}))
+  GRANTS="$STATE_DIR/capacity-grants"; give_up=$(($(epoch) + ${GOOD_FELLOW_CAPACITY_WAIT_SECONDS:-90}))
+  mkdir -p "$GRANTS"
   while :; do
     if has_capacity 0; then
-      [ $(($(epoch) - $(mtime_of "$GRANT"))) -lt 10 ] || rmdir "$GRANT" 2>/dev/null || true
-      if mkdir "$GRANT" 2>/dev/null; then echo 'capacity: ok'; exit 0; fi
+      slot=$(($(epoch) / 10))
+      if [ ! -d "$GRANTS/$((slot - 1))" ] && mkdir "$GRANTS/$slot" 2>/dev/null; then
+        find "$GRANTS" -mindepth 1 -maxdepth 1 -type d -mmin +5 -exec rmdir {} + 2>/dev/null || true
+        echo 'capacity: ok'; exit 0
+      fi
       BUSY='another job was just let through'
     fi
     [ "$(epoch)" -lt "$give_up" ] || { echo "capacity: still busy ($BUSY); wait again"; exit 75; }
@@ -455,24 +463,30 @@ if [ "${1:-}" = wait-capacity ]; then
 fi
 
 # --- GitHub state of one item -------------------------------------------------
-TALK='id viewerDidAuthor createdAt body reactionGroups{content viewerHasReacted}'
-REVIEW='id viewerDidAuthor createdAt:submittedAt body reactionGroups{content viewerHasReacted}'
-SUBJECT='id number viewerDidAuthor repository{nameWithOwner} reactionGroups{content viewerHasReacted}'
-FIELDS_pr="fragment F on PullRequest{$SUBJECT isDraft headRefOid mergeable
+TALK='id viewerDidAuthor createdAt lastEditedAt author{__typename} body reactionGroups{content viewerHasReacted}'
+REVIEW='id viewerDidAuthor createdAt:submittedAt lastEditedAt author{__typename} body reactionGroups{content viewerHasReacted}'
+SUBJECT='id number viewerDidAuthor lastEditedAt author{__typename} repository{nameWithOwner} reactionGroups{content viewerHasReacted}'
+FIELDS_pr="fragment F on PullRequest{$SUBJECT isDraft headRefOid baseRefName mergeable
+  potentialMergeCommit{statusCheckRollup{state}}
+  timelineItems(itemTypes:[REVIEW_REQUESTED_EVENT],last:5){nodes{... on ReviewRequestedEvent{createdAt
+    requestedReviewer{__typename ... on User{login}}}}}
   reviewRequests(first:50){nodes{requestedReviewer{__typename ... on User{login}}}}
   comments(last:30){nodes{$TALK}} reviews(last:30){nodes{$REVIEW}}
   reviewThreads(last:60){nodes{comments(last:1){nodes{$TALK}}}}
   commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}}}"
-FIELDS_issue="fragment F on Issue{$SUBJECT comments(last:30){nodes{$TALK}}}"
+FIELDS_issue="fragment F on Issue{$SUBJECT assignees(first:20){nodes{login}} comments(last:30){nodes{$TALK}}}"
 FIELDS_discussion="fragment F on Discussion{$SUBJECT comments(last:30){nodes{$TALK replies(last:10){nodes{$TALK}}}}}"
 # One TSV row per item:
 #   repo number fingerprint settled draft subject-id subject-eyed latest-id latest-eyed own
-# fingerprint = everything that can create work: HEAD, draft, review request, newest
-#   words from somebody else, conflict (C/N, U while GitHub computes it), and CI (failing
-#   on the user's PR, green on others'). Our own comments never change it.
+# fingerprint = everything that can create work: HEAD, draft, review request or issue
+#   assignment, newest words from somebody else (a person's edit included), conflict (C/N,
+#   U while GitHub computes it), CI on HEAD and on the test merge as pr-review-guard.sh
+#   reads them (failing on the user's PR, green on others'), and the base branch. Our own
+#   comments never change it.
 # settled = the thread itself already shows the user's side had the last word.
 # latest = newest comment/review from somebody else. 👀 goes there or on the subject.
-# own = 10 seconds after our own newest post, or "-".
+# own = 10 seconds after our own newest post, or "-" when there is none or a review was
+#   requested after it.
 ROWS='.data.viewer.login as $me |
   def eyed: ([.reactionGroups[]? | select(.content == "EYES" and .viewerHasReacted)] | length) > 0;
   (if .data.search then .data.search.nodes[] else .data.repository.x end) | select(.number) |
@@ -482,17 +496,27 @@ ROWS='.data.viewer.login as $me |
   ([$talk[] | select(.viewerDidAuthor and .createdAt and
      ((.body // "") | test("action=resource-low|verdict=incomplete") | not)) | .createdAt] | max // "") as $mine |
   ([$talk[] | select(.viewerDidAuthor) | .createdAt // empty] | max) as $own |
-  ([.reviewRequests.nodes[]?.requestedReviewer | select(.__typename == "Team" or .login == $me)] | length > 0) as $asked |
-  (.commits.nodes[0].commit // {}) as $commit | ($commit.statusCheckRollup.state // "SUCCESS") as $ci |
+  ([$talk[] | select(.viewerDidAuthor | not) | .createdAt // empty] +
+   [$talk[], . | select((.viewerDidAuthor | not) and .author.__typename != "Bot") | .lastEditedAt // empty]
+   | max // "-") as $heard |
+  ([.timelineItems.nodes[]? | select(.requestedReviewer.__typename == "Team" or .requestedReviewer.login == $me)
+    | .createdAt] | max // "") as $requested |
+  (([.reviewRequests.nodes[]?.requestedReviewer | select(.__typename == "Team" or .login == $me)] | length > 0) or
+   ([.assignees.nodes[]?.login] | any(. == $me))) as $asked |
+  (.commits.nodes[0].commit // {}) as $commit | $commit.statusCheckRollup.state as $head_ci |
+  .potentialMergeCommit.statusCheckRollup.state as $merge_ci |
+  ([$head_ci, $merge_ci] | any(. == "FAILURE" or . == "ERROR")) as $red |
+  (($head_ci == null and $merge_ci == null) or
+   (($head_ci == null or $head_ci == "SUCCESS") and $merge_ci == "SUCCESS")) as $green |
   ({CONFLICTING:"C",UNKNOWN:"U"}[.mergeable // ""] // "N") as $conflict |
-  (if .viewerDidAuthor then (if $ci == "FAILURE" or $ci == "ERROR" then "failing" else "-" end)
-   else (if $ci == "SUCCESS" then "green" else "-" end) end) as $gate |
+  (if .viewerDidAuthor then (if $red then "failing" else "-" end)
+   else (if $green or (.headRefOid | not) then "green" else "-" end) end) as $gate |
   (if .headRefOid and .viewerDidAuthor then $mine >= ($other.createdAt // "") and $conflict != "C" and $gate == "-"
    else $mine != "" and $mine >= ($other.createdAt // "") and $mine >= ($commit.committedDate // "") and ($asked | not) end) as $settled |
   [.repository.nameWithOwner, .number,
-   ([.headRefOid // "-", (.isDraft // false), $asked, $other.createdAt // "-", $conflict, $gate] | map(tostring) | join(",")),
+   ([.headRefOid // "-", (.isDraft // false), $asked, $heard, $conflict, $gate, .baseRefName // "-"] | map(tostring) | join(",")),
    $settled, (.isDraft // false), .id, eyed, ($other.id // "-"), (($other // {}) | eyed),
-   (if $own then ($own | fromdate + 10 | todate) else "-" end)] | @tsv'
+   (if $own and $requested < $own then ($own | fromdate + 10 | todate) else "-" end)] | @tsv'
 search_rows() {  # TYPE QUERY
   local fields="FIELDS_$1" kind=ISSUE
   [ "$1" != discussion ] || kind=DISCUSSION
@@ -507,13 +531,14 @@ item_row() {  # TYPE OWNER/REPO NUMBER
 }
 # True when NEW holds no work that OLD did not. A review request that is gone was answered,
 # usually by our own review. U is no information about a conflict, so it matches anything.
+# Fields an older runner did not record yet are not compared.
 same_state() {  # OLD NEW
   awk -v old="$1" -v new="$2" 'BEGIN {
-    if (split(old, a, ",") != split(new, b, ",")) exit 1
+    n = split(old, a, ","); if (n > split(new, b, ",")) exit 1
     if (b[3] == "false") a[3] = "false"
     if (a[5] == "U") a[5] = "N"
     if (b[5] == "U") b[5] = a[5]
-    for (k in b) if (a[k] "" != b[k] "") exit 1
+    for (k = 1; k <= n; k++) if (a[k] "" != b[k] "") exit 1
   }'
 }
 already_handled() {  # JOB_DIR FINGERPRINT; unchanged since a job last finished it
@@ -522,23 +547,22 @@ already_handled() {  # JOB_DIR FINGERPRINT; unchanged since a job last finished 
 
 # Tell people on GitHub at once that the trigger worked, before any waiting. 👀 on a
 # comment also means "judged" to pr-review-guard.sh, which refuses to approve past an
-# unjudged comment. So the receipt is recorded in acked/ first: the guard keeps that
-# comment unjudged until the agent has judged it and removes the record.
-acknowledge() {  # subject|latest ROW
+# unjudged comment. So the receipt is recorded in acked/<job id>/ first: the guard keeps
+# that comment unjudged until the agent has judged it and removes the record. The guard
+# reads only its own PR's records, and only comments matter to it.
+acknowledge() {  # subject|latest ROW JOB_ID
   local repo number fp settled draft subject subject_eyed latest latest_eyed own target eyed
   IFS=$'\t' read -r repo number fp settled draft subject subject_eyed latest latest_eyed own <<< "$2"
   if [ "$1" = latest ] && [ "$latest" != - ]; then target=$latest; eyed=$latest_eyed
   else target=$subject; eyed=$subject_eyed
   fi
-  [ "$eyed" = true ] || leave_eyes "$target" "$repo#$number"
+  [ "$eyed" = true ] || leave_eyes "$target" "$repo#$number" "$3"
 }
-leave_eyes() {  # NODE_ID LABEL
-  case "$1" in
-    ''|*[!A-Za-z0-9_=-]*) return 0 ;;
-    # The guard reads 👀 only on comments. The list goes to it in one argument, so
-    # pull requests, issues, discussions, and review summaries stay out of it.
-    PR_*|PRR_*|I_*|D_*) ;;
-    *) : > "$ACKED/${1:?}" ;;
+leave_eyes() {  # NODE_ID LABEL JOB_ID
+  case "$1" in ''|*[!A-Za-z0-9_=-]*) return 0 ;; esac
+  case "$3:$1" in
+    pr@*:PR_*|pr@*:PRR_*) ;;
+    pr@*) mkdir -p "$ACKED/$3"; : > "$ACKED/$3/$1" ;;
   esac
   github graphql -f id="$1" -f query='mutation($id:ID!){addReaction(input:{subjectId:$id,content:EYES}){reaction{content}}}' \
     >/dev/null 2>&1 || log "WARNING: could not leave 👀 on $2"
@@ -598,7 +622,13 @@ leftover() {  # ID
 }
 
 reap() {
-  local dir id pid ident since status rest attempts delay now
+  local dir id pid ident since status rest attempts delay now file at
+  # A skill that has to look again later (conventions §9) leaves an epoch in wake-at.
+  for file in "$JOBS"/*/wake-at; do
+    at=$(cat "$file" 2>/dev/null || true)
+    case "$at" in ''|*[!0-9]*) ;; *) [ "$at" -le "$(epoch)" ] || continue ;; esac
+    rm -f "${file:?}"; dir=${file%/wake-at}; enqueue "${dir##*/}" timer
+  done
   for dir in "$JOBS"/*/; do
     dir=${dir%/}; id=${dir##*/}; now=$(epoch)
     [ -f "$dir/running" ] || continue
@@ -624,10 +654,15 @@ reap() {
     else
       # Never dropped: 5, 10, 20, 40, 80, then every 120 minutes until it succeeds.
       attempts=$(($(cat "$dir/attempts" 2>/dev/null || echo 0) + 1))
-      delay=7200; [ "$attempts" -ge 6 ] || delay=$((300 * (1 << (attempts - 1))))
-      put "$dir/attempts" "$attempts"; put "$dir/not_before" $((now + delay))
-      [ -f "$dir/pending" ] || put "$dir/pending" "$now"
-      log "$id failed (status $status${rest:+, $rest}, attempt $attempts); retrying in $((delay / 60)) min"
+      put "$dir/attempts" "$attempts"
+      if [ -f "$dir/pending" ]; then
+        # Something new arrived during the run; that event is not delayed.
+        log "$id failed (status $status${rest:+, $rest}, attempt $attempts); a newer event runs it again now"
+      else
+        delay=7200; [ "$attempts" -ge 6 ] || delay=$((300 * (1 << (attempts - 1))))
+        put "$dir/not_before" $((now + delay)); put "$dir/pending" "$now"
+        log "$id failed (status $status${rest:+, $rest}, attempt $attempts); retrying in $((delay / 60)) min"
+      fi
     fi
     rm -f "${dir:?}/running" "${dir:?}/exit"
   done
@@ -642,9 +677,14 @@ discussion_number() {  # REPO TITLE; notifications carry no number for discussio
   printf '%s\n' "$found" | T="$2" awk -F '\t' '$2 == ENVIRON["T"] {n = $1; c++} END {if (c == 1) print n}'
 }
 
+iso_at() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
 notifications() {
-  local rows thread updated reason kind repo url title type number id row where
-  rows=$(github '/notifications?per_page=50' --paginate --jq '.[] | [.id, .updated_at, .reason, .subject.type,
+  local rows thread updated reason kind repo url title type number id row where start since=""
+  # Only what changed since the last complete pass, with an hour of overlap: a subject
+  # that could not be resolved yet is tried again, and the inbox is never paged through.
+  start=$(epoch)
+  [ ! -s "$STATE_DIR/notifications-since" ] || since="&since=$(cat "$STATE_DIR/notifications-since")"
+  rows=$(github "/notifications?per_page=50$since" --paginate --jq '.[] | [.id, .updated_at, .reason, .subject.type,
     .repository.full_name, (.subject.url // "-"), (.subject.title // "-")] | @tsv') ||
     { log 'ERROR: cannot read notifications; check gh auth status'; return 0; }
   while IFS=$'\t' read -r thread updated reason kind repo url title; do
@@ -655,7 +695,8 @@ notifications() {
       PullRequest) type=pr ;;
       Issue) type=issue ;;
       Discussion) type=discussion
-        [ "$url" != - ] || number=$(discussion_number "$repo" "$title") || continue ;;
+        # No match yet (search indexing lags) or several: try again next tick.
+        if [ "$url" = - ]; then number=$(discussion_number "$repo" "$title") && [ -n "$number" ] || continue; fi ;;
       *) put "$SEEN/$thread" "$updated"; continue ;;
     esac
     if ! id=$(job_id "$type" "$repo" "$number"); then
@@ -667,11 +708,12 @@ notifications() {
     # A run that started after this event has read it already.
     [[ "$(cat "$JOBS/$id/started" 2>/dev/null)" > "$updated" ]] || enqueue "$id" "$reason"
     where=latest; case "$reason" in review_requested|assign) where=subject ;; esac
-    if [ -n "$row" ]; then acknowledge "$where" "$row"
+    if [ -n "$row" ]; then acknowledge "$where" "$row" "$id"
     else log "WARNING: could not read $id to leave 👀"
     fi
     put "$SEEN/$thread" "$updated"
   done <<< "$rows"
+  put "$STATE_DIR/notifications-since" "$(iso_at $((start - 3600)))"
 }
 
 # Being added as a reviewer, seen directly: it also works when the notification was
@@ -683,11 +725,12 @@ review_requests() {
       nodes{... on PullRequest{number isDraft repository{nameWithOwner}}}}}' \
     --jq '.data.search.nodes[] | select(.isDraft | not) | "\(.repository.nameWithOwner) \(.number)"') ||
     { log 'WARNING: cannot search review requests'; return 0; }
+  # A PR that newly appears is new work, even when its state matches an earlier run.
   while read -r repo number; do
     ! grep -Fqx -- "$repo $number" "$STATE_DIR/review-requests" 2>/dev/null || continue
     id=$(job_id pr "$repo" "$number") || continue
-    row=$(item_row pr "$repo" "$number") || continue
-    already_handled "$JOBS/$id" "$(printf '%s' "$row" | cut -f 3)" || { enqueue "$id" reviewer-added; acknowledge subject "$row"; }
+    enqueue "$id" reviewer-added
+    if row=$(item_row pr "$repo" "$number") && [ -n "$row" ]; then acknowledge subject "$row" "$id"; fi
   done <<< "$now_asked"
   put "$STATE_DIR/review-requests" "$now_asked"
 }
@@ -696,16 +739,20 @@ review_requests() {
 # about their own words, so read what this login wrote lately. Agents post under the same
 # login, but with the good-fellow marker; that marker is what keeps their posts from
 # starting jobs in a loop. Quotes and code do not call. Reviews and inline comments in
-# private repositories are only listed by the events feed, which can lag a little.
-CALLS='def call: (.body // "") | (contains("good-fellow:v1") | not) and
-    (gsub("(?s)```.*?```"; " ") | gsub("`[^`\n]*`"; " ") | gsub("(?m)^[ \t]*>.*$"; " ") |
-     test("(^|[^A-Za-z0-9_/.-])@LOGIN($|[^A-Za-z0-9_/-])"; "i"));
+# private repositories are only listed by the events feed, which can lag a little. Someone
+# else's edit makes a post theirs: GraphQL names the last editor, and the events feed
+# carries the text as the user first wrote it.
+CALLS='def call: ((.editor.login // "LOGIN") | ascii_downcase) == ("LOGIN" | ascii_downcase) and
+    ((.body // "") | (contains("good-fellow:v1") | not) and
+     (gsub("(?s)```.*?```"; " ") | gsub("(?s)~~~.*?~~~"; " ") | gsub("(?m)^(    |\t).*$"; " ") |
+      gsub("``.*?``"; " ") | gsub("`[^`\n]*`"; " ") | gsub("(?m)^[ \t]*>.*$"; " ") |
+      test("(^|[^A-Za-z0-9_/.-])@LOGIN($|[^A-Za-z0-9_/-])"; "i")));
   def row: select(call) | [.id, .at, (.url |
     capture("^https://[^/]+/(?<r>[^/]+/[^/]+)/(?<k>pull|issues|discussions)/(?<n>[0-9]+)") |
     {pull: "pr", issues: "issue", discussions: "discussion"}[.k], .r, .n), .url] | @tsv;'
 self_mentions() {
-  local filter=${CALLS/LOGIN/$ME} f='id url createdAt lastEditedAt body' rows more node at type repo number url id first week
-  local newest='orderBy:{field:CREATED_AT,direction:DESC}'
+  local filter=${CALLS//LOGIN/$ME} f='id url createdAt lastEditedAt editor{login} body' rows more node at type repo number url id first week
+  local newest='orderBy:{field:UPDATED_AT,direction:DESC}'
   rows=$(github graphql -f query="query{viewer{
       issueComments(first:50,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{$f}} repositoryDiscussionComments(last:20){nodes{$f}}
       issues(first:10,$newest){nodes{$f}} pullRequests(first:10,$newest){nodes{$f}} repositoryDiscussions(first:10,$newest){nodes{$f}}}}" \
@@ -724,7 +771,7 @@ self_mentions() {
     id=$(job_id "$type" "$repo" "$number") || continue
     mkdir -p "$JOBS/$id"; printf '%s\n' "$url" >> "$JOBS/$id/calls"
     enqueue "$id" self-mention
-    leave_eyes "$node" "$url"
+    leave_eyes "$node" "$url" "$id"
     put "$SEEN/$node" "$at"
   done <<< "$rows"$'\n'"$more"
 }
@@ -733,7 +780,7 @@ self_mentions() {
 # of its last finished job and queues only those nobody has handled. This is also what
 # notices work that sends no notification: a conflict, red CI, or CI turning green.
 sweep() {
-  local now last since type query rows repo number fp settled draft rest id failed=0 queued=0 owner
+  local now last since type query rows repo number fp settled draft rest id failed=0 queued=0 owner dir open=" "
   now=$(epoch); last=$(cat "$STATE_DIR/sweep-last" 2>/dev/null || echo 0)
   [ $((now - last)) -ge "$SWEEP_SECONDS" ] || return 0
   since=$(date -u -d '7 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-7d +%Y-%m-%d)
@@ -741,8 +788,11 @@ sweep() {
     rows=$(search_rows "$type" "$query") || { log "WARNING: sweep search failed: $query"; failed=1; continue; }
     while IFS=$'\t' read -r repo number fp settled draft rest; do
       id=$(job_id "$type" "$repo" "$number") || continue
+      open="$open$id "
       idle "$id" && [ "$draft" = false ] && ! already_handled "$JOBS/$id" "$fp" || continue
-      if [ "$settled" = true ] && [ ! -f "$JOBS/$id/handled" ]; then
+      # A PR whose thread shows our side had the last word is recorded unseen. An issue
+      # or a Discussion has outcomes only its own skill can judge, so it runs once.
+      if [ "$type" = pr ] && [ "$settled" = true ] && [ ! -f "$JOBS/$id/handled" ]; then
         mkdir -p "$JOBS/$id"; put "$JOBS/$id/handled" "$fp"
       else
         enqueue "$id" sweep; queued=$((queued + 1))
@@ -760,7 +810,17 @@ EOF
     if idle "$id"; then enqueue "$id" sweep; queued=$((queued + 1)); fi
   done <<< "$("$HANDOFF_TOOL" show)"
   ! idle maintenance || enqueue maintenance sweep
-  find "${SEEN:?}" "${ACKED:?}" -type f -mtime +30 -delete 2>/dev/null || true
+  find "${SEEN:?}" -type f -mtime +30 -delete 2>/dev/null || true
+  # A 👀 record matters while its PR can still be approved, however long that takes. It
+  # goes once GitHub says the PR is closed; only PRs the searches missed are asked.
+  for dir in "$ACKED"/pr@*; do
+    id=${dir##*/}
+    [ -d "$dir" ] && idle "$id" || continue
+    case "$open" in *" $id "*) continue ;; esac
+    IFS=@ read -r type owner repo number <<< "$id"
+    [ "$(github "repos/$owner/$repo/pulls/$number" --jq .state 2>/dev/null)" = closed ] || continue
+    find "${dir:?}" -depth -delete 2>/dev/null || true
+  done
   find "${STATE_DIR:?}/logs" -name '*.log' -mtime +14 -delete 2>/dev/null || true
   # After a failed search, try again in 10 minutes rather than in an hour.
   [ "$failed" -eq 0 ] || now=$((now - SWEEP_SECONDS + 600))
@@ -792,9 +852,14 @@ dispatch() {
     fi
     if [ -n "$BUSY" ]; then left=$((left + 1)); continue; fi
     dir="$JOBS/$id"
+    # Claim first, then look for a manual run's claim (conventions §9): of two claims
+    # made at once, at least one side sees the other. Claims over two hours old are dead.
+    put "$dir/running" "$(printf -- '-\t-\t%s' "$now")"
+    if [ -d "$dir/manual" ] && [ $((now - $(mtime_of "$dir/manual"))) -lt 7200 ]; then
+      rm -f "${dir:?}/running"; continue
+    fi
     rm -f "${dir:?}/exit" "${dir:?}/fp"
     put "$dir/started" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-    put "$dir/running" "$(printf -- '-\t-\t%s' "$now")"
     rm -f "${dir:?}/pending"
     # Kept until a run finishes; one written during a run waits for the next.
     [ ! -f "$dir/calls" ] || { cat "$dir/calls" >> "$dir/calls.run"; rm -f "${dir:?}/calls"; }
@@ -980,13 +1045,23 @@ if ! mkdir "$TICK_LOCK" 2>/dev/null; then
     log "ERROR: tick PID $holder stuck for ${age}s; killing it"
     kill "$holder" 2>/dev/null || true; sleep 2; kill -9 "$holder" 2>/dev/null || true
   fi
-  # The rename has one winner when two ticks find the same dead lock.
-  mv "$TICK_LOCK" "$TICK_LOCK.dead.$$" 2>/dev/null || exit 0
-  find "${TICK_LOCK:?}.dead.$$" -depth -delete
-  mkdir "$TICK_LOCK" 2>/dev/null || exit 0
+  # Reclaim one at a time, and only the lock judged dead above: another tick may have
+  # replaced it meanwhile. A reclaimer that died leaves a lock older than a minute.
+  if ! mkdir "$TICK_LOCK.reclaim" 2>/dev/null; then
+    [ $(($(epoch) - $(mtime_of "$TICK_LOCK.reclaim"))) -le 60 ] || rmdir "$TICK_LOCK.reclaim" 2>/dev/null || true
+    exit 0
+  fi
+  now_holder=""; now_ident=""
+  [ ! -f "$TICK_LOCK/pid" ] || IFS=$'\t' read -r now_holder now_ident < "$TICK_LOCK/pid" || true
+  if [ "$now_holder:$now_ident" = "$holder:$ident" ] && { [ -n "$holder" ] || [ $(($(epoch) - $(mtime_of "$TICK_LOCK"))) -gt 60 ]; }; then
+    find "${TICK_LOCK:?}" -depth -delete 2>/dev/null || true
+  fi
+  mkdir "$TICK_LOCK" 2>/dev/null || { rmdir "$TICK_LOCK.reclaim"; exit 0; }
+  rmdir "$TICK_LOCK.reclaim"
 fi
 printf '%s\t%s\n' $$ "$(started_at $$)" > "$TICK_LOCK/pid"
-trap 'find "${TICK_LOCK:?}" -depth -delete' EXIT
+# Release only a lock this tick still owns.
+trap '[ "$(cut -f 1 "$TICK_LOCK/pid" 2>/dev/null)" != $$ ] || find "${TICK_LOCK:?}" -depth -delete' EXIT
 
 reap
 # The explicit login, never @me: Discussion search does not resolve that alias and

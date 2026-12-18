@@ -566,13 +566,15 @@ cat > "$runner_home/.local/bin/gh" <<'RUNNER_GH_STUB'
 case "$*" in
   'auth status') ;;
   'api user --jq .login') echo viewer ;;
-  'api /notifications'*) cat "$STUB_GH/notifications" 2>/dev/null ;;
+  'api /notifications'*) printf '%s\n' "$2" >> "$STUB_GH/notification-calls"; cat "$STUB_GH/notifications" 2>/dev/null ;;
   *'issueComments(first:50'*) cat "$STUB_GH/own-comments" 2>/dev/null ;;
   'api /users/viewer/events'*) cat "$STUB_GH/own-events" 2>/dev/null ;;
+  'api repos/acme/app/pulls/'*) case "$2" in */99) echo closed ;; *) echo open ;; esac ;;
   *'mutation('*) [ ! -f "$STUB_GH/react-fails" ] || exit 1
     for a in "$@"; do case "$a" in id=*)
       case "${a#id=}" in PR_*|PRR_*|I_*|D_*) ;; *)
-        [ -f "$HOME/.good-fellow/acked/${a#id=}" ] || echo "unrecorded ${a#id=}" >> "$STUB_GH/reactions" ;; esac
+        [ -n "$(find "$HOME/.good-fellow/acked" -name "${a#id=}" 2>/dev/null)" ] ||
+          echo "unrecorded ${a#id=}" >> "$STUB_GH/reactions" ;; esac
       echo "${a#id=}" >> "$STUB_GH/reactions" ;; esac; done ;;
   *'isDraft repository{nameWithOwner}}}'*) cat "$STUB_GH/requested" 2>/dev/null ;;
   *'x:'*'(number:$n)'*)
@@ -689,7 +691,12 @@ first=$(tick)
 # Every event is acknowledged at once, the one that has to wait for a slot included: 👀
 # on the comment, or on the PR for a review request. A comment is recorded before it.
 assert_eq "$(sort "$STUB_GH/reactions" | tr '\n' ' ')" 'IC_1 IC_2 PR_3 '
-assert_eq "$(ls "$runner_state/acked" | tr '\n' ' ')" 'IC_1 IC_2 '   # the guard reads only comments
+# The guard reads only comments, each PR its own list.
+assert_eq "$(cd "$runner_state/acked" && ls -d */* | tr '\n' ' ')" 'pr@acme@app@1/IC_1 pr@acme@app@2/IC_2 '
+# The next pass asks only for what changed since this one, with an hour of overlap.
+case "$(tail -1 "$STUB_GH/notification-calls")" in *'&since=20'*) fail 'the first pass had no complete pass before it' ;; esac
+tick > /dev/null
+case "$(tail -1 "$STUB_GH/notification-calls")" in *'&since=20'*'Z') ;; *) fail 'notifications were read without a watermark' ;; esac
 printf '%s\n' "$first" | grep -F 'waiting: 1 job(s) stay queued until there is room (2 jobs running, limit 2)' >/dev/null ||
   fail 'job limit did not keep the third job waiting'
 for _ in $(seq 1 50); do [ "$(sort "$STUB_GH/ran" 2>/dev/null | tr '\n' ' ')" = '1 2 ' ] && break; sleep 0.1; done
@@ -717,6 +724,22 @@ grep -qx 4 "$STUB_GH/ran" || fail 'a review request did not start a job'
 grep -qx PR_4 "$STUB_GH/reactions" || fail 'a review request got no reaction'
 tick > /dev/null
 assert_eq "$(grep -cx 4 "$STUB_GH/ran")" 1
+# Asked again after that review: the same state, but new work.
+: > "$STUB_GH/requested"; tick > /dev/null
+printf 'acme/app 4\n' > "$STUB_GH/requested"
+tick | says 'queued pr@acme@app@4 (reviewer-added)' || fail 'a renewed review request was ignored'
+settle; tick > /dev/null
+assert_eq "$(grep -cx 4 "$STUB_GH/ran")" 2
+
+# A job can ask to be looked at again later, and a manual run's claim keeps the runner
+# away from an item.
+mkdir -p "$(job_dir 10)"; printf '%s\n' $((now - 1)) > "$(job_dir 10)/wake-at"
+mkdir "$(job_dir 10)/manual"
+tick | says 'queued pr@acme@app@10 (timer)' || fail 'a wake-up time was ignored'
+[ -f "$(job_dir 10)/pending" ] && [ ! -e "$(job_dir 10)/running" ] || fail 'a claimed item was started'
+rmdir "$(job_dir 10)/manual"
+tick | says 'started pr@acme@app@10' || fail 'a released claim kept the item waiting'
+settle; tick > /dev/null
 
 # A busy machine delays a job and then runs it. 👀 still comes at once.
 notice 105 2099-01-01T00:00:00Z comment 5 > "$STUB_GH/notifications"
@@ -738,6 +761,11 @@ run_runner "$runner" wait-capacity | says 'capacity: ok' || fail 'wait-capacity 
 wait_status=0
 run_runner env GOOD_FELLOW_CAPACITY_WAIT_SECONDS=0 "$runner" wait-capacity > "$TEMP_ROOT/wait.out" || wait_status=$?
 assert_eq "$wait_status" 75   # heavy steps are let through one at a time
+# A grant from the slot before still counts, so two grants are never 1 second apart.
+rm -rf "${runner_state:?}/capacity-grants"; mkdir -p "$runner_state/capacity-grants/$(($(date +%s) / 10 - 1))"
+wait_status=0
+run_runner env GOOD_FELLOW_CAPACITY_WAIT_SECONDS=0 "$runner" wait-capacity > "$TEMP_ROOT/wait.out" || wait_status=$?
+assert_eq "$wait_status" 75
 
 # The hourly sweep queues only what nobody handled: 1 is unchanged, 2 got a new HEAD,
 # 6 was settled before this runner existed, 7 was never handled, and 3 differs only in a
@@ -751,10 +779,14 @@ item 7 "head7,false,false,-,N,green" false IC_7 false > "$STUB_GH/item-7"
 tick > /dev/null; settle
 [ ! -s "$STUB_GH/ran" ] || fail 'the sweep ran before its hour was over'
 printf '%s\n' $((now - 3601)) > "$runner_state/sweep-last"
+# 👀 records stay while their PR is open, even one no search lists, and go with it.
+mkdir -p "$runner_state/acked/pr@acme@app@99" "$runner_state/acked/pr@acme@app@98"
+: > "$runner_state/acked/pr@acme@app@99/IC_x"; : > "$runner_state/acked/pr@acme@app@98/IC_y"
 tick | says 'sweep: 2 unhandled item(s) queued' || fail 'the sweep did not find exactly the missed items'
 settle; tick > /dev/null; settle; tick > /dev/null; settle
 assert_eq "$(sort "$STUB_GH/ran" | tr '\n' ' ')" '2 7 '
 [ -f "$(job_dir 6)/handled" ] || fail 'a settled item was not recorded'
+assert_eq "$(cd "$runner_state/acked" && ls | tr '\n' ' ')" 'pr@acme@app@1 pr@acme@app@2 pr@acme@app@5 pr@acme@app@98 '
 ! grep -E 'unrecorded|@me' "$STUB_GH/reactions" || fail 'a reaction was sent before it was recorded, or a search used @me'
 
 # A failed job and one that died without a trace both come back after a delay; a new
@@ -772,14 +804,25 @@ settle; tick > /dev/null
 printf '99999999\tnever\t%s\n' "$now" > "$(job_dir 1)/running"
 tick | says 'pr@acme@app@1 failed (status died, attempt 1)' || fail 'a vanished job was not requeued'
 rm -f "$(job_dir 1)/pending" "$(job_dir 1)/not_before" "$(job_dir 1)/attempts"
+# An event that came in while the failing run went on is not delayed by its failure.
+export STUB_CLAUDE_STATUS=1
+: > "$STUB_GH/hold"
+notice 101 2099-01-01T02:10:00Z comment 1 > "$STUB_GH/notifications"
+tick > /dev/null
+notice 101 2099-01-01T02:20:00Z comment 1 > "$STUB_GH/notifications"
+tick > /dev/null; rm -f "$STUB_GH/hold"; settle
+tick | says 'a newer event runs it again now' || fail 'a fresh event waited for the backoff'
+[ ! -e "$(job_dir 1)/not_before" ] || fail 'a fresh event got a retry delay'
+export STUB_CLAUDE_STATUS=0
+settle; tick > /dev/null; rm -f "$(job_dir 1)/attempts"
 
 # A job far past its limit is ended with everything it started, also what left its
 # process group, so the retry never works beside an old agent.
 leftovers() {
   if [ -r /proc/self/environ ]; then
-    { grep -lz '^GOOD_FELLOW_JOB=pr@acme@app@1@' /proc/[0-9]*/environ 2>/dev/null || true; } | wc -l | tr -d ' '
+    { grep -lzE '^GOOD_FELLOW_JOB=pr@acme@app@1@[0-9]' /proc/[0-9]*/environ 2>/dev/null || true; } | wc -l | tr -d ' '
   else
-    ps axeww -o pid=,command= | grep -c '[G]OOD_FELLOW_JOB=pr@acme@app@1@' || true
+    ps axeww -o pid=,command= | grep -cE '[G]OOD_FELLOW_JOB=pr@acme@app@1@[0-9]' || true
   fi
 }
 # Only mentions the tag; it must survive.
@@ -839,19 +882,53 @@ for change in g,false,false,t,N,- h,false,true,t,N,- h,false,false,u,N,- h,false
   ! same_state h,false,false,t,N,- "$change" || fail "a change went unnoticed: $change"
 done
 
-# The user calls by mentioning their own login. The filter is the runner's own jq.
-calls_def=$(awk "/^CALLS='/ {emit=1} emit {print} emit && /@tsv;'\$/ {exit}" "$runner")
-eval "$calls_def"
-called_by() {
-  jq -rn --arg b "$1" "${CALLS/LOGIN/viewer}"' {id: "n", at: "t", body: $b, url: "https://github.com/acme/app/pull/8#discussion_r1"} | row'
-}
-for body in '@viewer please look' '请@Viewer看下' $'> earlier words\n@viewer, and this?'; do
-  assert_eq "$(called_by "$body")" $'n\tt\tpr\tacme/app\t8\thttps://github.com/acme/app/pull/8#discussion_r1'
-done
-for body in 'no mention' '> @viewer quoted' 'run `@viewer`' $'```\n@viewer\n```' '@viewer2 hi' '@viewer-x hi' 'me@viewer.com' \
-  $'@viewer done\n<!-- good-fellow:v1 -->'; do
-  assert_eq "$(called_by "$body")" ''
-done
+# The user calls by mentioning their own login. The filter is the runner's own jq; the
+# runner runs it through gh, so without a standalone jq only this check is skipped.
+if command -v jq >/dev/null 2>&1; then
+  calls_def=$(awk "/^CALLS='/ {emit=1} emit {print} emit && /@tsv;'\$/ {exit}" "$runner")
+  eval "$calls_def"
+  called_by() {  # BODY [LAST_EDITOR]
+    jq -rn --arg b "$1" --arg e "${2:-}" "${CALLS//LOGIN/viewer}"' {id: "n", at: "t", body: $b,
+      editor: (if $e == "" then null else {login: $e} end), url: "https://github.com/acme/app/pull/8#discussion_r1"} | row'
+  }
+  called=$'n\tt\tpr\tacme/app\t8\thttps://github.com/acme/app/pull/8#discussion_r1'
+  for body in '@viewer please look' '请@Viewer看下' $'> earlier words\n@viewer, and this?' '``code``, then @viewer'; do
+    assert_eq "$(called_by "$body")" "$called"
+  done
+  assert_eq "$(called_by '@viewer please look' Viewer)" "$called"
+  assert_eq "$(called_by '@viewer please look' maintainer)" ''   # someone else's edit
+  for body in 'no mention' '> @viewer quoted' 'run `@viewer`' $'```\n@viewer\n```' $'~~~\n@viewer\n~~~' \
+    $'text\n\n    @viewer indented' 'a ``x ` @viewer`` b' '@viewer2 hi' '@viewer-x hi' 'me@viewer.com' \
+    $'@viewer done\n<!-- good-fellow:v1 -->'; do
+    assert_eq "$(called_by "$body")" ''
+  done
+
+  # The fingerprint, from the runner's own query result filter.
+  rows_def=$(awk "/^ROWS='/ {emit=1} emit {print} emit && /@tsv'\$/ {exit}" "$runner")
+  eval "$rows_def"
+  pr_json='{"data":{"viewer":{"login":"viewer"},"repository":{"x":{"number":5,"id":"PR_5","viewerDidAuthor":false,
+    "lastEditedAt":null,"author":{"__typename":"User"},"repository":{"nameWithOwner":"acme/app"},"reactionGroups":[],
+    "isDraft":false,"headRefOid":"h","baseRefName":"main","mergeable":"MERGEABLE",
+    "potentialMergeCommit":{"statusCheckRollup":{"state":"SUCCESS"}},"timelineItems":{"nodes":[]},
+    "reviewRequests":{"nodes":[{"requestedReviewer":{"__typename":"User","login":"viewer"}}]},
+    "comments":{"nodes":[
+      {"id":"IC_a","viewerDidAuthor":false,"createdAt":"2026-01-01T00:00:00Z","lastEditedAt":null,"author":{"__typename":"User"},"body":"x","reactionGroups":[]},
+      {"id":"IC_bot","viewerDidAuthor":false,"createdAt":"2025-12-01T00:00:00Z","lastEditedAt":"2026-01-09T00:00:00Z","author":{"__typename":"Bot"},"body":"x","reactionGroups":[]},
+      {"id":"IC_me","viewerDidAuthor":true,"createdAt":"2026-01-02T00:00:00Z","lastEditedAt":null,"author":{"__typename":"User"},"body":"x","reactionGroups":[]}]},
+    "reviews":{"nodes":[]},"reviewThreads":{"nodes":[]},
+    "commits":{"nodes":[{"commit":{"committedDate":"2025-12-31T00:00:00Z","statusCheckRollup":{"state":"SUCCESS"}}}]}}}}}'
+  row_of() { printf '%s' "$pr_json" | jq "${1:-.}" | jq -r "$ROWS" | cut -f "${2:-3}"; }
+  assert_eq "$(row_of)" 'h,false,true,2026-01-01T00:00:00Z,N,green,main'   # a bot's edit is no news
+  assert_eq "$(row_of . 10)" '2026-01-02T00:00:10Z'
+  assert_eq "$(row_of '.data.repository.x.comments.nodes[0].lastEditedAt = "2026-01-05T00:00:00Z"' | cut -d , -f 4)" '2026-01-05T00:00:00Z'
+  assert_eq "$(row_of '.data.repository.x.lastEditedAt = "2026-01-06T00:00:00Z"' | cut -d , -f 4)" '2026-01-06T00:00:00Z'
+  assert_eq "$(row_of '.data.repository.x.potentialMergeCommit.statusCheckRollup.state = "PENDING"' | cut -d , -f 6)" '-'
+  assert_eq "$(row_of '.data.repository.x.viewerDidAuthor = true | .data.repository.x.potentialMergeCommit.statusCheckRollup.state = "FAILURE"' | cut -d , -f 6)" 'failing'
+  assert_eq "$(row_of '.data.repository.x.timelineItems.nodes = [{"createdAt":"2026-01-03T00:00:00Z","requestedReviewer":{"__typename":"User","login":"viewer"}}]' 10)" '-'
+  assert_eq "$(row_of '.data.repository.x.reviewRequests.nodes = [] | .data.repository.x.assignees = {"nodes":[{"login":"viewer"}]}' | cut -d , -f 3)" 'true'
+else
+  printf 'runtime state tests: jq not found; skipped the self-mention and fingerprint filter checks\n' >&2
+fi
 # The call starts a job with its URL, gets 👀, survives a failed run and one that was
 # already going, and is dropped once a run finished. Old posts are history.
 item 8 "head8,false,false,-,N,green" true - false > "$STUB_GH/item-8"
@@ -888,6 +965,12 @@ tick | says 'still going' || fail 'two ticks ran at once'
 printf '99999999\tnever\n' > "$runner_state/tick.lock/pid"
 rm -f "$runner_state/last-tick"; tick > /dev/null
 [ -f "$runner_state/last-tick" ] && [ ! -e "$runner_state/tick.lock" ] || fail 'a dead tick blocked the runner'
+# A reclaimer that died is cleared after a minute, and the next tick goes on.
+mkdir "$runner_state/tick.lock" "$runner_state/tick.lock.reclaim"
+printf '99999999\tnever\n' > "$runner_state/tick.lock/pid"
+touch -t 200001010000 "$runner_state/tick.lock.reclaim"
+rm -f "$runner_state/last-tick"; tick > /dev/null; tick > /dev/null
+[ -f "$runner_state/last-tick" ] && [ ! -e "$runner_state/tick.lock.reclaim" ] || fail 'a dead reclaimer blocked the runner'
 mkdir -p "$TEMP_ROOT/old-sweep"
 printf 'sleep 30\n' > "$TEMP_ROOT/old-sweep/run-good-fellow.sh"
 bash "$TEMP_ROOT/old-sweep/run-good-fellow.sh" &
@@ -908,7 +991,9 @@ unset GOOD_FELLOW_MAX_LOAD_PERCENT GOOD_FELLOW_MIN_AVAILABLE_MB GOOD_FELLOW_MAX_
 # 👀 left by the runner does not count as judged: the guard hands the recorded ids to
 # its filter, which keeps those comments unseen.
 mkdir -p "$TEMP_ROOT/acked-state/acked" "$TEMP_ROOT/acked-bin"
-: > "$TEMP_ROOT/acked-state/acked/IC_receipt"
+mkdir -p "$TEMP_ROOT/acked-state/acked/pr@acme@app@1" "$TEMP_ROOT/acked-state/acked/pr@acme@app@2"
+: > "$TEMP_ROOT/acked-state/acked/pr@acme@app@1/IC_receipt"
+: > "$TEMP_ROOT/acked-state/acked/pr@acme@app@2/IC_elsewhere"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s"\nexit 1\n' "$TEMP_ROOT/guard-args" > "$TEMP_ROOT/acked-bin/gh"
 chmod +x "$TEMP_ROOT/acked-bin/gh"
 PATH="$TEMP_ROOT/acked-bin:$PATH" GOOD_FELLOW_STATE_DIR="$TEMP_ROOT/acked-state" \
@@ -1004,6 +1089,17 @@ PATH="$maintenance_bin:$PATH" \
 grep -F 'not due' "$TEMP_ROOT/maintenance-not-due.out" >/dev/null ||
   fail 'maintenance did not honor its offline interval'
 assert_eq "$(wc -l < "$maintenance_calls" | tr -d ' ')" "$calls_before"
+# An update whose upgrade failed is offered again before the next check, until deployed.
+mkdir -p "$maintenance_state/deploy-x"; printf 'old-sha\n' > "$maintenance_state/deploy-x/runtime-version"
+printf '%s\n' "$maintenance_state/deploy-x" > "$maintenance_state/deployment-current"
+printf 'new-sha\n' > "$maintenance_state/maintenance-source-updated"
+GOOD_FELLOW_STATE_DIR="$maintenance_state" GOOD_FELLOW_SYNC_INTERVAL_SECONDS=999999 \
+  "$MAINTENANCE" "$TEMP_ROOT/no-source" | grep -F 'source_updated=new-sha' >/dev/null ||
+  fail 'a failed upgrade waited for the next check'
+printf 'new-sha\n' > "$maintenance_state/deploy-x/runtime-version"
+GOOD_FELLOW_STATE_DIR="$maintenance_state" GOOD_FELLOW_SYNC_INTERVAL_SECONDS=999999 \
+  "$MAINTENANCE" "$TEMP_ROOT/no-source" | grep -F 'not due' >/dev/null || fail 'a deployed update was offered again'
+rm -rf "${maintenance_state:?}/deploy-x" "$maintenance_state/deployment-current" "$maintenance_state/maintenance-source-updated"
 
 source_remote="$TEMP_ROOT/source-remote.git"
 source_seed="$TEMP_ROOT/source-seed"
