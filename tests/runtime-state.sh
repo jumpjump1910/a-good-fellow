@@ -916,8 +916,14 @@ done
 
 # The user calls by mentioning their own login. The filter is the runner's own jq; the
 # runner runs it through gh, so without a standalone jq only this check is skipped.
+# gh evaluates --jq with Go's regexp, which rejects backreferences and lookaround that
+# jq accepts, so the filters must not use them.
+calls_def=$(awk "/^CALLS='/ {emit=1} emit {print} emit && /@tsv;'\$/ {exit}" "$runner")
+rows_def=$(awk "/^ROWS='/ {emit=1} emit {print} emit && /@tsv'\$/ {exit}" "$runner")
+[ -n "$calls_def" ] && [ -n "$rows_def" ] || fail 'could not find the runner jq filters'
+! printf '%s\n' "$calls_def" "$rows_def" | grep -E '\\\\[1-9]|\(\?<?[=!]' ||
+  fail 'a runner jq filter uses a regex feature gh cannot run'
 if command -v jq >/dev/null 2>&1; then
-  calls_def=$(awk "/^CALLS='/ {emit=1} emit {print} emit && /@tsv;'\$/ {exit}" "$runner")
   eval "$calls_def"
   called_by() {  # BODY [LAST_EDITOR]
     jq -rn --arg b "$1" --arg e "${2:-}" "${CALLS//LOGIN/viewer}"' {id: "n", at: "t", body: $b,
@@ -925,19 +931,21 @@ if command -v jq >/dev/null 2>&1; then
   }
   called=$'n\tt\tpr\tacme/app\t8\thttps://github.com/acme/app/pull/8#discussion_r1'
   for body in '@viewer please look' '请@Viewer看下' $'> earlier words\n@viewer, and this?' '``code``, then @viewer' \
-    $'a `b\n\nnew paragraph @viewer`'; do
+    $'a `b\n\nnew paragraph @viewer`' $'```js\r\nx\r\n```\r\n@viewer\r\n' '请看 `x` @viewer 谢谢' \
+    $'~~~\nx\n```\n~~~\n@viewer' '`a` @viewer `b`'; do
     assert_eq "$(called_by "$body")" "$called"
   done
   assert_eq "$(called_by '@viewer please look' Viewer)" "$called"
   assert_eq "$(called_by '@viewer please look' maintainer)" ''   # someone else's edit
   for body in 'no mention' '> @viewer quoted' 'run `@viewer`' $'```\n@viewer\n```' $'~~~\n@viewer\n~~~' \
     $'text\n\n    @viewer indented' 'a ``x ` @viewer`` b' '@viewer2 hi' '@viewer-x hi' 'me@viewer.com' \
-    $'@viewer done\n<!-- good-fellow:v1 -->' $'````\n```\n@viewer\n```\n````' $'see `multi\n@viewer` here'; do
+    $'@viewer done\n<!-- good-fellow:v1 -->' $'````\n```\n@viewer\n```\n````' $'see `multi\n@viewer` here' \
+    $'```js\r\nx\r\n```\r\n```\r\n@viewer\r\n' '请看 `@viewer` 谢谢' $'```\nunclosed @viewer' \
+    $'~~~\nx\n~~~~~ \n```\n@viewer'; do
     assert_eq "$(called_by "$body")" ''
   done
 
   # The fingerprint, from the runner's own query result filter.
-  rows_def=$(awk "/^ROWS='/ {emit=1} emit {print} emit && /@tsv'\$/ {exit}" "$runner")
   eval "$rows_def"
   pr_json='{"data":{"viewer":{"login":"viewer"},"repository":{"x":{"number":5,"id":"PR_5","viewerDidAuthor":false,
     "lastEditedAt":null,"author":{"__typename":"User"},"repository":{"nameWithOwner":"acme/app"},"reactionGroups":[],
@@ -1212,6 +1220,13 @@ assert_eq "$(git -C "$maintenance_state/source" rev-parse HEAD)" "$expected_sour
 assert_eq "$(cat "$maintenance_state/maintenance-source-updated")" "$expected_source_head"
 grep -F "source_updated=$expected_source_head" "$TEMP_ROOT/maintenance-source.out" >/dev/null ||
   fail 'maintenance did not report the source fast-forward'
+# An update that a deployment published by hand already contains is not offered again.
+printf '%s\n' "$original_source_head" > "$maintenance_state/maintenance-source-updated"
+printf '%s\n' "$expected_source_head" > "$maintenance_deploy/runtime-version"
+GOOD_FELLOW_STATE_DIR="$maintenance_state" GOOD_FELLOW_SYNC_INTERVAL_SECONDS=999999 \
+  "$MAINTENANCE" "$source_checkout" | grep -F 'not due' >/dev/null ||
+  fail 'an update older than the deployment was offered again'
+[ ! -e "$maintenance_state/maintenance-source-updated" ] || fail 'a stale update marker was kept'
 
 # A rate-limited REST search switches the rest of the run to GraphQL search, and bot
 # and deleted authors resolve to their REST login so rows match what handoffs and REST
