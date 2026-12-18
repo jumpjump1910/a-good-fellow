@@ -38,7 +38,10 @@ A job runs the skill for its item, then **reply-notifications**:
      catch (direction, reuse, duplication, waste) is reported as non-blocking
      findings. Database polling that runs more often than its purpose needs, or
      without a usable index, is checked in reviews and in the skills' own fixes
-     alike. No generic summaries or style nits. Every completed review also lists
+     alike. No generic summaries or style nits. Only problems the PR itself
+     introduces are reported; a pre-existing problem found along the way goes into
+     its own GitHub issue instead of a request to the author. A review that does not
+     approve ends with what the author must do to get approval. Every completed review also lists
      what it checked and found sound, so later rounds check earlier conclusions
      instead of rediscovering the code. A clean PR gets a short, concrete review rationale
      (or an approval when you're a requested reviewer); a bare `LGTM` is reserved for
