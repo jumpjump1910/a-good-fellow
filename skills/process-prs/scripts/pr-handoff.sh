@@ -287,23 +287,15 @@ case "$mode" in
     ;;
   reviewing-key)
     [ "$#" -eq 1 ] || usage
-    # Serial ownership allows at most one reviewing handoff. Duplicates mean a
-    # crashed or misbehaving earlier run; fail-open by keeping the newest file
-    # and deleting the rest, or one bad tick would wedge every future sweep.
+    # Concurrent jobs each own one PR, so several reviewing handoffs are normal.
+    # Print the newest and leave the others: each belongs to its own PR's job.
     reviewing_newest=''
     for file in "$STATE_DIR"/process-prs-handoff-*.state; do
       [ -e "$file" ] || [ -L "$file" ] || continue
       load_handoff_for_scan "$file" || continue
       [ "$STORED_PHASE" = reviewing ] || continue
-      if [ -z "$reviewing_newest" ]; then
+      if [ -z "$reviewing_newest" ] || [ "$file" -nt "$reviewing_newest" ]; then
         reviewing_newest=$file
-      elif [ "$file" -nt "$reviewing_newest" ]; then
-        printf 'pr-handoff: deleting duplicate reviewing handoff (serial ownership violated): %s\n' "$reviewing_newest" >&2
-        find "$reviewing_newest" -type f -delete
-        reviewing_newest=$file
-      else
-        printf 'pr-handoff: deleting duplicate reviewing handoff (serial ownership violated): %s\n' "$file" >&2
-        find "$file" -type f -delete
       fi
     done
     if [ -n "$reviewing_newest" ]; then

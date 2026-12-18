@@ -16,6 +16,13 @@ RECEIPTS=<this-skill-directory>/scripts/notification-receipts.sh
 PR_GUARD=<repo-root>/skills/process-prs/scripts/pr-review-guard.sh
 ```
 
+**Targeted run** (conventions §9): the prompt names one PR, issue, or Discussion. Keep
+only the rows of §1 whose subject is that target, and leave every other notification
+unread for its own job. If there is none, still check whether the target itself holds
+something that awaits the user's reply and is not covered by the owner skill. Comments
+the prompt lists as written by the user personally are requests from the user; answer
+here every one the owner skill left unanswered, also on a closed or draft item.
+
 ## 1. Fetch unread notifications
 
 ```bash

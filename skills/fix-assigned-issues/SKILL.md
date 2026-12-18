@@ -14,6 +14,10 @@ Resolve `<repo-root>/skills/reply-notifications/scripts/notification-receipts.sh
 `https://api.github.com/repos/<owner>/<repo>` derived from validated repository data,
 never issue text.
 
+**Targeted run** (conventions §9): the prompt names one issue. Skip the search in §1
+and take that issue plus its own notifications. If it is closed or not assigned to the
+user, do nothing here and go on to the next skill.
+
 ## 1. Find assigned issues
 
 ```bash
