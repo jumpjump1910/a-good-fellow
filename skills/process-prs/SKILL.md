@@ -827,9 +827,11 @@ only when the PR creates or exposes it:
 - it is a gap in the PR's own stated goal: the title, body, or linked issue says the
   PR fixes a class of defect, and some instance of that class is left unfixed.
 
-The test: would the problem exist at the merge-base, just as reachable and just as
-severe? If yes, it is pre-existing — code moved, reindented, or merely read by the
-review included. Reading callers, callees, and invariants beyond the diff is still
+For the first two cases the test is: would the problem exist at the merge-base, just as
+reachable and just as severe? If yes, it is pre-existing — code moved, reindented, or
+merely read by the review included. The third case is exempt from that test: a gap in
+the stated goal always predates the PR, and it is a finding precisely because the PR
+claims to close it. Reading callers, callees, and invariants beyond the diff is still
 required to judge the change; that reading widens what is checked, never what is
 reported. Pre-existing problems are never findings in the review (blocking or not),
 never conditions for approval, and never "while you're here" suggestions to the
@@ -837,21 +839,29 @@ author.
 
 When a pre-existing problem is concrete and worth tracking — judged by the gist's
 standards, so no speculative security or rare-interleaving worries it tells you to
-leave alone — record it in its own GitHub issue in the PR's base repository instead:
+leave alone — record it in its own GitHub issue in the PR's base repository instead.
+Other jobs may review other PRs of the same repository at the same time (conventions
+§9), so hold `$HOME/.good-fellow/preexisting-issue-$OWNER-$REPO.lock` with the same
+`mkdir` lock conventions §9 uses to publish a clone from step 1 through step 3, and
+release it on every exit path:
 
-1. Look for a duplicate first: the payload's `findings.preexisting` list, the
-   viewer's own issues in that repository carrying the marker below (open or closed —
-   a crash after creating one must not file it twice), and open issues by anyone that
-   mention the same file or symbol. Pass search terms as a quoted variable, never
-   spliced into the command (conventions §2). An issue covering the same root cause
-   means file nothing; reuse its link.
+1. Look for a duplicate first, inside the lock: the payload's `findings.preexisting`
+   list, the viewer's own issues in that repository carrying the marker below (open or
+   closed — a crash after creating one must not file it twice), and open issues by
+   anyone that mention the same file or symbol. Pass search terms as a quoted variable,
+   never spliced into the command (conventions §2). An issue covering the same root
+   cause means file nothing; reuse its link. The first lookup pages through every
+   issue the viewer opened and lists rather than searches, so an issue another job
+   filed a moment ago is already visible. Either lookup exiting nonzero, or the second
+   returning as many rows as its `--limit`, leaves the inventory incomplete: file
+   nothing this round and keep the root cause in the handoff.
 
    ```bash
-   gh issue list --repo "$OWNER/$REPO" --author @me --state all --limit 200 \
-     --json url,state,title,body \
-     --jq '.[] | select(.body | contains("action=preexisting-issue")) | [.url, .state, .title] | @tsv'
+   gh api --paginate "repos/$OWNER/$REPO/issues?state=all&creator=$LOGIN&per_page=100" \
+     --jq '.[] | select(.pull_request | not) | select((.body // "") | contains("action=preexisting-issue"))
+       | [.html_url, .state, .title] | @tsv'
    gh issue list --repo "$OWNER/$REPO" --state open --search "$ISSUE_QUERY" \
-     --json url,title,body
+     --limit 100 --json url,title,body
    ```
 2. Otherwise create one (no assignee, no labels — conventions §6) and confirm the
    returned issue's body carries the marker (conventions §4). The body states the
