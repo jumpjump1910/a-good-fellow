@@ -314,9 +314,14 @@ For a concrete CI failure, inspect the failing job/log and its relationship to t
 diff. `gh run view --log-failed` comes back empty for older or archived runs; when it
 does, fall back to `gh api "repos/<owner>/<repo>/actions/jobs/<job-databaseId>/logs" |
 tail -200` before concluding anything — an empty log is missing evidence, never proof
-of an infrastructure failure. Fix a diff-caused failure; rerun an infrastructure/flake failure once; after the
-same infrastructure failure repeats, comment with the step/log evidence. Never invent
-a code fix when the cause is unknown. Judge every unresolved reviewer/Copilot item on
+of an infrastructure failure. Treat a confirmed CI defect like any other bug.
+Fix regressions introduced by this PR on its branch, subject to the shared-head
+rule below. For an independent defect already on the base, including a flaky
+test, reuse an existing fix or open a separate PR against the base with `create-pr`.
+Retry a suspected transient failure once. If it recurs, investigate and fix the
+cause when possible. If blocked, explain why with the failing step and log evidence.
+
+Judge every unresolved reviewer/Copilot item on
 code: fix real issues, or reply with a concrete explanation; only then resolve it.
 
 Fix the class, not the reported instance. When an item reports a race, stale read, or
