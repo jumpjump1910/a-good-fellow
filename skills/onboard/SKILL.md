@@ -784,10 +784,25 @@ review_requests() {
 # which can lag a little. Someone
 # else's edit makes a post theirs: GraphQL names the last editor, and the events feed
 # carries the text as the user first wrote it.
-CALLS='def call: ((.editor.login // "LOGIN") | ascii_downcase) == ("LOGIN" | ascii_downcase) and
+# gh runs --jq with Go's regexp, which has no backreferences or lookaround, so fences
+# and spans are matched by plain jq instead of by regex.
+CALLS='def run($re): [match($re).captures[0].string] | first;
+  def unfence: reduce split("\n")[] as $l ({f: null, o: []};
+    if .f == null then ($l | run("^[ \t]{0,3}(`{3,}|~{3,})")) as $open |
+      if $open == null then .o += [$l] else .f = $open | .o += [" "] end
+    else ($l | run("^[ \t]{0,3}(`+|~+)[ \t]*$")) as $close |
+      (if $close != null and $close[0:1] == .f[0:1] and ($close | length) >= (.f | length)
+       then .f = null else . end) | .o += [" "]
+    end) | .o | join("\n");
+  def spans: [match("`+"; "g") | [.offset, .length]] as $r | {i: 0, s: []} |
+    until(.i >= ($r | length); .i as $i |
+      ([range($i + 1; $r | length) | select($r[.][1] == $r[$i][1])] | first) as $j |
+      if $j == null then .i += 1 else .s += [[$r[$i][0], $r[$j][0] + $r[$j][1]]] | .i = $j + 1 end) | .s;
+  def unspan: [split("\n[ \t]*\n"; null)[] | . as $p |
+    reduce ($p | spans | reverse[]) as $s ($p; .[:$s[0]] + " " + .[$s[1]:])] | join("\n\n");
+  def call: ((.editor.login // "LOGIN") | ascii_downcase) == ("LOGIN" | ascii_downcase) and
     ((.body // "") | (contains("good-fellow:v1") | not) and
-     (gsub("(?ms)^[ \t]{0,3}((`|~)\\2{2,}).*?(^[ \t]{0,3}\\1\\2*[ \t]*$|\\z)"; " ") |
-      gsub("(?m)^(    |\t).*$"; " ") | gsub("(?s)(`+)(?!`)((?!\n[ \t]*\n).)*?(?<!`)\\1(?!`)"; " ") |
+     (gsub("\r\n"; "\n") | unfence | gsub("(?m)^(    |\t).*$"; " ") | unspan |
       gsub("(?m)^[ \t]*>.*$"; " ") |
       test("(^|[^A-Za-z0-9_/.-])@LOGIN($|[^A-Za-z0-9_/-])"; "i")));
   def row: select(call) | [.id, .at, (.url |

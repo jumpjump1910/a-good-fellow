@@ -48,13 +48,20 @@ deployed_version() {
 
 # A missing instruction cache is repaired immediately; otherwise stay entirely
 # offline between due checks. An update fetched earlier that is not deployed yet (its
-# upgrade failed) is offered again until it is, without waiting for the next check.
+# upgrade failed) is offered again until it is, without waiting for the next check. A
+# deployment published by hand since then may already contain it; then it is done.
 if [ -s "$INSTRUCTION_CACHE" ] && [ $((now - last)) -lt "$INTERVAL_SECONDS" ]; then
   pending=''
   [ ! -s "$SOURCE_UPDATED" ] || IFS= read -r pending < "$SOURCE_UPDATED" || pending=''
-  if [ -n "$pending" ] && [ "$pending" != "$(deployed_version)" ]; then
-    log "source_updated=$pending"
-    exit 0
+  deployed=$(deployed_version)
+  if [ -n "$pending" ] && [ "$pending" != "$deployed" ]; then
+    if [ -n "$deployed" ] &&
+       git -C "$MANAGED_SOURCE" merge-base --is-ancestor "$pending" "$deployed" 2>/dev/null; then
+      rm -f "$SOURCE_UPDATED"
+    else
+      log "source_updated=$pending"
+      exit 0
+    fi
   fi
   log 'not due'
   exit 0
