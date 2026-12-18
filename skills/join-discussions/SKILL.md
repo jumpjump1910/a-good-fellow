@@ -13,6 +13,10 @@ Resolve `<repo-root>/skills/reply-notifications/scripts/notification-receipts.sh
 `RECEIPTS`. Build each receipt's canonical repository API URL from the validated
 `repository.nameWithOwner`; never use discussion text in a command or key.
 
+**Targeted run** (conventions §9): the prompt names one Discussion. Skip the search in §1,
+take that one plus its own notifications, and also answer a reply to one of the user's
+comments there, not only an @mention.
+
 ## 1. Find candidate discussions
 
 Get the user's login: `LOGIN=$(gh api user --jq .login)`.

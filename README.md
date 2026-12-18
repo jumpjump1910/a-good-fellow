@@ -2,17 +2,33 @@
 
 Agent-agnostic skills that discuss, review, and fix GitHub PRs and issues on your
 behalf. The skills are plain [SKILL.md](https://agentskills.io) folders, so they work
-in Claude Code, Codex, Cursor, and any agent that reads the same format; a cron job
-runs them headlessly three times an hour.
+in Claude Code, Codex, Cursor, and any agent that reads the same format; a small
+runner starts them headlessly within about a minute of something needing you.
 
 Works for any user on macOS and Linux: no hardcoded usernames or paths (everything
 lives under your `$HOME`), and the scripts run on stock macOS bash 3.2 / BSD userland
 as well as GNU/Linux.
 
-## What it does, every 20 minutes
+## What it does
 
-1. **process-prs** — walks every open PR involving you before notification backlog can
-   consume the run's time or context:
+A cron entry checks GitHub once a minute. A check with nothing new uses no model tokens.
+When you get a notification on a PR, issue, or Discussion, are added as a reviewer, or
+**@mention yourself** in a comment, review, or description to call it:
+
+- it leaves 👀 at once on the comment (or on the PR/issue for a review request or
+  assignment), so people see that it was picked up;
+- it starts a separate job for that item. Jobs for different items run at the same time,
+  up to one per CPU; one item never has two jobs at once;
+- if memory is short or the load is high, the job **waits** and then runs. A job that fails
+  or dies is retried until it succeeds. Nothing is skipped.
+
+Once an hour a sweep compares everything open that involves you with what was already
+handled, and starts jobs only for what was missed. It also catches what GitHub does not
+notify about, such as a new merge conflict or CI turning green.
+
+A job runs the skill for its item, then **reply-notifications**:
+
+1. **process-prs** — handles a PR:
    - *Your PRs*: judges unresolved comments from Copilot/reviewers; real issues get
      fixed and pushed, then the thread gets a reply and is resolved. Merge conflicts
      with the base are resolved and pushed as a merge commit; when the two sides want
@@ -28,43 +44,46 @@ as well as GNU/Linux.
      (or an approval when you're a requested reviewer); a bare `LGTM` is reserved for
      extremely simple, unambiguous changes. Current markers and your legacy approvals
      pinned to the current HEAD prevent needless re-review.
-2. **fix-assigned-issues** — takes open issues assigned to you, fixes them on a
+2. **fix-assigned-issues** — takes an issue assigned to you, fixes it on a
    `good-fellow/issue-N` branch in an isolated clone/worktree, and opens a PR
    (via **create-pr**).
-3. **join-discussions** — finds Discussions that @mention you and posts a substantive
-   reply.
-4. **reply-notifications** — runs last, triages ordinary unread notifications, and
-   uses owner-sweep receipts to mark only work actually covered as read.
+3. **join-discussions** — answers a Discussion that @mentions you.
+4. **reply-notifications** — runs last, answers what is left on that item, and marks its
+   notifications read only when the work was actually covered.
 
 Your standing preferences (language, tone, review taste, repo scope) live in a
 personal gist file `good-fellow-instruction.md`, cached at
 `~/.good-fellow/instruction.md` and applied to every task. A shell preflight checks
-the gist and this repository every 48 hours by default, outside model context; the
-scheduled sweeps therefore spend no tokens polling for updates.
+the gist and this repository every 48 hours by default, outside model context.
 
-Before any of that, the runner checks free memory. Below `GOOD_FELLOW_MIN_AVAILABLE_MB`
-(2048 by default, set in `~/.good-fellow/env`) it clones, builds, and tests nothing.
-Instead it leaves one notice on each PR, issue, or thread waiting on you. The notice
-says the machine is short of resources and gives its host, IP, memory, load, and
-largest processes. Work resumes on the first run with enough memory.
+Limits, all optional, in `~/.good-fellow/env`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `GOOD_FELLOW_MAX_JOBS` | number of CPUs | jobs running at once |
+| `GOOD_FELLOW_MIN_AVAILABLE_MB` | 2048 | free memory needed to start a job or a heavy step |
+| `GOOD_FELLOW_MAX_LOAD_PERCENT` | 100 | load limit, as a percentage of the CPU count |
+| `GOOD_FELLOW_MAX_RUNTIME` | 3600 | seconds per job; unfinished work continues in the next |
+| `GOOD_FELLOW_SWEEP_SECONDS` | 3600 | time between sweeps for missed items |
+
+More jobs at once also use up your agent plan's rate limit faster.
 
 ## The skills
 
 | Skill | Runs | Purpose |
 |---|---|---|
 | [`onboard`](skills/onboard/SKILL.md) | manual, once per machine | install, authenticate, schedule |
-| [`process-prs`](skills/process-prs/SKILL.md) | every sweep | fix feedback on your PRs, review others' |
-| [`fix-assigned-issues`](skills/fix-assigned-issues/SKILL.md) | every sweep | fix issues assigned to you, open PRs |
-| [`join-discussions`](skills/join-discussions/SKILL.md) | every sweep | answer Discussions that @mention you |
-| [`reply-notifications`](skills/reply-notifications/SKILL.md) | every sweep | final triage and receipt-aware cleanup |
+| [`process-prs`](skills/process-prs/SKILL.md) | per event | fix feedback on your PRs, review others' |
+| [`fix-assigned-issues`](skills/fix-assigned-issues/SKILL.md) | per event | fix issues assigned to you, open PRs |
+| [`join-discussions`](skills/join-discussions/SKILL.md) | per event | answer Discussions that @mention you |
+| [`reply-notifications`](skills/reply-notifications/SKILL.md) | per event | final triage and receipt-aware cleanup |
 | [`create-pr`](skills/create-pr/SKILL.md) | helper + manual | commit, sync onto the current base, push, open a PR |
 | [`check-status`](skills/check-status/SKILL.md) | manual | health of the automation |
 | [`sync-instructions`](skills/sync-instructions/SKILL.md) | manual | pull/edit/push your instruction gist |
 
-The four **sweep** skills are what the cron job runs, in the order listed, and they are
-built to need no human at all: no prompts, no confirmations, no "please do this part
+The four **per event** skills are what the runner starts, and they are built to need no human at all: no prompts, no confirmations, no "please do this part
 yourself". Obstacles are resolved by rules the agent can apply alone — recover leftover
-state, retry once, or skip and let the next tick try again — and safety comes from
+state, retry, or leave the work to the next job — and safety comes from
 operations that fail safely rather than from asking first. `create-pr` is called by
 `fix-assigned-issues` to ship a fix, and is equally usable on its own.
 
@@ -76,7 +95,7 @@ CI/mergeability and GitHub's synthetic merge commit remain live gates but are ex
 from durable review identity, so their background recomputation cannot trigger a
 duplicate review. Repositories with no HEAD or test-merge checks are treated as having
 no CI gate rather than waiting forever.
-When a completed clean review is blocked only by CI or mergeability, the sweep leaves
+When a completed clean review is blocked only by CI or mergeability, the job leaves
 a visible HEAD-bound waiting review instead of hiding the result in local state; that
 marker prevents duplicate review while the same gate remains.
 Blocked or interrupted reviews leave a separate `incomplete` report naming the
@@ -84,23 +103,21 @@ reason, remaining checks and recovery action while retaining their handoff. That
 report never counts as review coverage or approval, and repeated runs reconcile it
 instead of posting the same blocker again. If GitHub reporting fails, the run log
 must explicitly identify the failed report and the retained work.
-The full PR inventory uses a persistent fair queue and processes PRs one at a time.
-After each item, the next deep item starts only when the review-time floor still fits;
-otherwise the untouched tail stays queued rather than being bulk-skipped. That floor
-is the only time gate: a large or risky item is started anyway and checkpointed in a
-handoff when the clock runs out—never deferred because it looks too big for the time
-left. Interrupted work is handed off only with matching HEAD and guarded state. A malformed cursor is
-ignored and replaced on the next advance; malformed handoff entries are reported and
-skipped without disabling healthy queue rows. Owner sweeps emit
-short-lived coverage receipts; the final notification pass clears routed inbox entries
-only when that work was covered or fresh GitHub state proves it is no longer actionable.
+The review-time floor is the only time gate: a large or risky item is started anyway and
+saved in a handoff when the clock runs out, never deferred because it looks too big.
+Interrupted work is handed off only with matching HEAD and guarded state. The 👀 that
+acknowledges an event is recorded separately from the 👀 that marks a comment as judged,
+so a comment nobody has read yet still blocks an approval. Owner skills emit short-lived
+coverage receipts; the final notification pass clears inbox entries only when that work
+was covered or fresh GitHub state proves it is no longer actionable. `/process-prs` by
+hand still walks every open PR through a persistent fair queue, skipping those a job has.
 
 The three **manual** skills are for you, and none of them belongs in the cron job.
-`onboard` is the only one that changes machine setup. `/check-status` reads the lock,
-the crontab, and `~/.good-fellow/logs/`, then names the specific fix for whatever it
-finds — a stuck lock holding up every tick, expired Claude or GitHub credentials, runs
-hitting the time limit, cron not firing at all (on macOS, usually Full Disk Access), or
-a runner generated before a fix landed — and it changes nothing without asking.
+`onboard` is the only one that changes machine setup. `/check-status` reads
+the job queue, the crontab, and `~/.good-fellow/logs/`, then names the specific fix for
+whatever it finds (a machine too busy to start jobs, expired Claude or GitHub
+credentials, jobs hitting the time limit, cron not firing at all, which on macOS is
+usually Full Disk Access, or an outdated runner) and changes nothing without asking.
 `/sync-instructions` pulls your instruction gist into the local cache or pushes edits
 back, diffing before it overwrites either side so a local edit is never silently lost,
 and creates the gist if you don't have one yet. Scheduled maintenance can safely pull
@@ -184,24 +201,24 @@ about any other agent you use and it will install there too.
   (from `claude setup-token`); codex via `~/.codex/auth.json` (from `codex login`);
   or cursor-agent;
 - materializes a versioned deployment (runtime + matching version runner) under
-  `~/.good-fellow/` so a sweep cannot observe a source checkout while it is edited;
+  `~/.good-fellow/` so a job cannot observe a source checkout while it is edited;
 - atomically updates `deployment-current` and the stable launcher at
-  `~/.good-fellow/run-good-fellow.sh`, then installs the 20-minute cron job (on macOS,
+  `~/.good-fellow/run-good-fellow.sh`, then installs the every-minute cron job (on macOS,
   cron may need Full Disk Access for scheduled runs).
 - installs a deterministic maintenance preflight that stays offline between checks,
   then every 48 hours compares the instruction gist and source upstream without model
   tokens. It conflict-safely refreshes the gist cache and fast-forwards a private
   managed source under `~/.good-fellow/source` without touching your checkout, then
-  uses that same scheduled agent run to publish an updated immutable deployment. Set
+  uses one agent run to publish an updated immutable deployment. Set
   `GOOD_FELLOW_SYNC_INTERVAL_SECONDS=4147200` in
   `~/.good-fellow/env` if you prefer a 48-day interval.
 
 The agent that onboards you and the agent that runs the sweeps need not be the same:
-the runner auto-detects claude → codex → cursor-agent at each tick, and
+the runner auto-detects claude → codex → cursor-agent for each job, and
 `GOOD_FELLOW_AGENT=codex` in `~/.good-fellow/env` makes Codex the first choice.
 If an agent exits unsuccessfully, the runner tries the remaining available agents
 regardless of the error, until one succeeds or the shared time budget runs out.
-Each agent is attempted at most once per tick.
+Each agent is attempted at most once per job.
 Upgrade note: `GOOD_FELLOW_AGENT` used to be an exclusive pin; it is now only the
 first preference, so a machine that set it to keep other installed CLIs from running
 will now see them run as fallbacks when the preferred agent fails.
@@ -255,7 +272,7 @@ docs/conventions.md  shared rules: gist instructions, untrusted-input boundary,
 
 Anything that must exist as a file on a machine (launcher, deployment pointer, and
 versioned runtime/runner pairs) is generated per-machine by the onboard skill, not
-versioned here. Runtime state (instruction cache, deployments, PR cursor/handoff,
+versioned here. Runtime state (instruction cache, deployments, job queue, PR handoffs,
 worktrees, logs, lock, launcher, optional env file) lives in `~/.good-fellow/`, outside
 this repo.
 
@@ -272,7 +289,7 @@ this repo.
 - **No silent non-replies**: when a sweep reads a human comment, review, or mention
   addressed to you and decides not to answer it, it posts one short note saying why
   and what would change that, instead of moving on without a word.
-- **Bounded**: single-instance lock plus an 18-minute timeout per run; never
+- **Bounded**: a job limit, memory and load checks, and a one-hour limit per job; never
   force-pushes, closes, or merges anything; the only PR-state mutation is approving a
   clean PR you were asked to review.
 
@@ -280,10 +297,11 @@ this repo.
 
 Each skill also works standalone in an interactive session: `/check-status`,
 `/sync-instructions`, `/process-prs`, `/fix-assigned-issues`, `/create-pr`, and so
-on. After onboarding, a one-off full sweep:
+on. After onboarding, one check for new events by
+hand (cron does the same every minute):
 
 ```bash
 ~/.good-fellow/run-good-fellow.sh
 ```
 
-Dry run (auth/lock/CLI checks only): `GOOD_FELLOW_DRY_RUN=1 ~/.good-fellow/run-good-fellow.sh`
+Dry run (login, capacity, and agent CLI checks only): `GOOD_FELLOW_DRY_RUN=1 ~/.good-fellow/run-good-fellow.sh`

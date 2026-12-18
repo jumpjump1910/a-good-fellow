@@ -1,6 +1,6 @@
 ---
 name: check-status
-description: Report the health of the good-fellow automation - whether a sweep is running right now, whether the cron job is installed and firing three times an hour, what the recent runs did, and why they failed or were skipped. Diagnoses stuck locks, expired credentials, timeouts, and blocked writes. Use when the user asks about cron job status, whether the bot is running, why nothing happened, or to check on the automation.
+description: Report the health of the good-fellow automation - which jobs are running or waiting right now, whether the cron job is installed and firing every minute, what the recent jobs did, and why they failed or are waiting. Diagnoses a busy machine, expired credentials, timeouts, and blocked writes. Use when the user asks about cron job status, whether the bot is running, why nothing happened, or to check on the automation.
 ---
 
 # Check Status
@@ -20,73 +20,76 @@ do not remediate on your own.
 Lead the report with a one-line verdict — healthy / running now / degraded / not
 running at all — then the supporting detail.
 
-## 1. Is a sweep running right now?
+## 1. What is running and waiting right now?
+
+Each PR, issue, or Discussion has a directory `~/.good-fellow/jobs/<type>@<owner>@<repo>@<number>/`:
 
 ```bash
-cat ~/.good-fellow/.lock.pid 2>/dev/null
-ps -o pid,lstart,etime,cmd -p "$(cat ~/.good-fellow/.lock.pid 2>/dev/null)" 2>/dev/null
+cd ~/.good-fellow/jobs && for d in */; do d=${d%/}
+  [ -f "$d/running" ] && echo "running $d pid=$(cut -f1 "$d/running") since=$(cat "$d/started")"
+  [ -f "$d/pending" ] && echo "waiting $d queued=$(cat "$d/pending") retry_after=$(cat "$d/not_before" 2>/dev/null || echo -) failures=$(cat "$d/attempts" 2>/dev/null || echo 0)"
+done; true
 ```
 
-- Holder alive → a sweep is in flight; report its elapsed time and which log file it
-  is writing (`ls -t ~/.good-fellow/logs/*.log | head -1`).
-- Pidfile present but the process is gone → a crashed run left the pidfile. Harmless
-  on the flock path (the lock died with the process); note it and move on.
-- On macOS the lock is a directory: check `~/.good-fellow/.lock.d/pid` instead.
-
-Compare the elapsed time against `MAX_RUNTIME` (1080s default). A run older than that
-should have been killed by `timeout`; if it wasn't, `timeout`/`gtimeout` is missing on
-this machine and the runner is unbounded — worth flagging.
+Both at once is normal: something new arrived during the run, and it runs again afterwards.
+A `running` entry whose process is gone is picked up by the next tick. Compare a job's age
+with `GOOD_FELLOW_MAX_RUNTIME` (3600s by default); one older than that plus 300s should
+have been killed.
 
 ## 2. Is the schedule installed and firing?
 
 ```bash
 crontab -l 2>/dev/null | grep -n 'run-good-fellow'
-ls -lt ~/.good-fellow/logs/ | head -10
+echo $(( $(date +%s) - $(cat ~/.good-fellow/last-tick) ))s since the last complete tick
+tail -20 "$(ls -t ~/.good-fellow/logs/runner-*.log | head -1)"
 ```
 
-Every tick writes a log, so the newest log timestamp tells you when cron last fired.
-Judge against the schedule (`7,27,47 * * * *` → at most ~20 minutes old):
+The schedule is `* * * * *`. A tick with nothing to do logs nothing, so judge by
+`last-tick` (at most about two minutes old), not by the newest log.
 
 - No crontab entry → onboarding never finished the schedule step. Suggest `/onboard`.
-- Entry present but no logs at all → cron is not executing the job. Usual causes: on
-  macOS, `cron` lacks Full Disk Access (System Settings → Privacy & Security); on any
-  OS, the crontab `PATH` does not contain `gh` or the agent CLI, or the runner is not
-  executable (`test -x ~/.good-fellow/run-good-fellow.sh`).
-- Newest log much older than one tick → cron stopped firing; check the system cron
-  service and whether the crontab was rewritten by another tool.
+- Entry at `7,27,47` → the schedule of the old runner; events wait up to 20 minutes.
+  Suggest `/onboard`.
+- `last-tick` missing or old → cron is not executing the job, or every tick fails. Usual
+  causes: on macOS, `cron` lacks Full Disk Access (System Settings → Privacy & Security);
+  on any OS, the crontab `PATH` does not contain `gh` or the agent CLI, or the runner is
+  not executable (`test -x ~/.good-fellow/run-good-fellow.sh`).
 
-## 3. What did recent runs do?
+## 3. What did recent jobs do?
+
+`runner-<date>.log` holds the ticks; each job writes its own `job-<id>-<time>.log`.
 
 ```bash
-for f in $(ls -t ~/.good-fellow/logs/*.log | head -12); do echo "== $f"; tail -5 "$f"; done
+for f in $(ls -t ~/.good-fellow/logs/job-*.log | head -12); do echo "== $f"; tail -5 "$f"; done
 ```
-
-Classify each run by its final line:
 
 | Log line | Meaning |
 |---|---|
-| `done (status 0)` | clean run |
-| `previous run still going (holder N, Ns); skipping this tick` | normal only if a real run was in flight |
-| `dry run: lock held by N; checking without it` | a smoke test ran during a sweep; normal |
-| `ERROR: lock stuck for Ns ... reclaiming` | a leaked holder was cleaned up; the run then proceeded |
-| `ERROR: lock still held by leaked processes: PIDs; killing them` | the dead holder left a child that inherited the lock fd; it was killed and the run proceeded. Seen repeatedly, some child still starts without `9>&-` — regenerate the runner with `/onboard` |
-| `another runner is reclaiming the lock; skipping this tick` | two ticks overlapped during a reclaim; harmless once, worth a look if repeated |
-| `FATAL: lock still held after killing ...` | reclaim failed, every tick stops here. Reclaim signals only processes older than `MAX_RUNTIME+300s`, so a younger process holding the lock open is left alone. Find the process with the lock open (`fuser -v ~/.good-fellow/.lock` or `lsof ~/.good-fellow/.lock`); suggest killing it, then `/onboard` if the runner predates leaked-process reclaim |
-| `hit the Ns timeout` | the sweep ran out of time; work rolls to the next tick |
+| `queued <id> (<reason>)` | an event arrived; the reason is GitHub's, or `reviewer-added`, `self-mention`, `sweep`, `continue` |
+| `started <id> after Ns in the queue` | the job began; N is how long it waited |
+| `waiting: N job(s) stay queued until there is room (...)` | normal on a busy machine; the jobs run later. Lasting for hours, find what uses the memory or CPU rather than raising the limits |
+| `<id> finished` | clean run; the sweep leaves this item alone until something changes |
+| `<id> saved partial work; continuing` | the job's time was over with work left; the next one resumes it |
+| `<id> is waiting on something outside` | a `blocked` or `reviewed` handoff; retried hourly |
+| `<id> failed (status ...); retrying in N min` | read that job's log. `died` = the process vanished (reboot, out of memory). `stuck` = it ended cleanly but left an old handoff untouched |
+| `ending N process(es) left by <id>` | the run left something behind, such as a dev server; it was cleaned up |
+| `ERROR: <id> still running after Ns; killing it` | a job outlived its limit; usually `timeout`/`gtimeout` is missing on this machine |
+| `sweep: N unhandled item(s) queued` | the hourly check; N regularly above a few means events are being missed |
+| `WARNING: cannot read your own comments` | @mentions of yourself are picked up by a later tick; they stay eligible for a week |
+| `WARNING: sweep search failed` | retried after 10 minutes |
+| `ERROR: cannot read the GitHub login` / `cannot read notifications` | credentials or network; check `gh auth status` by hand before asking for a re-login. Queued jobs still start |
+| `previous tick (PID N) still going` | one or two are normal during a burst of events |
+| `ERROR: tick PID N stuck` | a hung tick was replaced |
+| `an older sweep (PID N) is still finishing` | right after an upgrade only; at most about 20 minutes |
 | `<agent> failed (status N); falling back to <other>` | an unsuccessful attempt continued on the next available agent, regardless of error type |
-| `<agent> failed (status N); Ns left is too little to restart` | insufficient shared time remains for another attempt; work rolls to the next tick |
-| `<agent> stopped with Ns left while <PR> is reviewing; continuing it` | the agent ended right after a `reviewing` save; the runner relaunched it on that handoff. Seen every tick, it means the model keeps breaking process-prs §1. |
-| `sweep incomplete after attempts: ...` | all available attempts failed or time ran out; inspect the preceding errors |
-| `FATAL: gh not logged in` | GitHub credentials gone — or, with `(or gh auth status timed out)`, the network or machine was too slow to answer within 60s; check `gh auth status` by hand before asking for a re-login |
+| `<agent> failed (status N); Ns left is too little to restart` | no time for another attempt; the job is retried |
+| `hit the Ns timeout` | the job used its whole budget; it is retried |
 | `FATAL: no authenticated agent CLI` | agent credentials gone |
 | `missing/invalid good-fellow deployment` | launcher pointer or selected deployment is absent/corrupt |
-| `invalid GOOD_FELLOW_AGENT` | bad agent override in `~/.good-fellow/env` or cron environment |
-| `invalid GOOD_FELLOW_*` / `must be at least` | malformed runtime/review-budget configuration |
-| `resources low: ...; running the notice-only pass` | available memory was below `GOOD_FELLOW_MIN_AVAILABLE_MB`; the run only posted resource notices. Seen tick after tick, find what is eating memory (the line names the largest processes) rather than lowering the floor |
-| `maintenance: check failed or timed out` | the source/gist refresh failed or exceeded 300s; the current deployment stays active and the sweep continues |
+| `invalid GOOD_FELLOW_*` / `must be at least` | malformed setting in `~/.good-fellow/env` |
+| `maintenance: check failed or timed out` | the source/gist refresh failed; the current deployment stays active |
 | `maintenance: ... preserving ...` | a source or instruction conflict was detected and left untouched |
-| `maintenance: source_updated=<sha>` | source fast-forwarded; the same run should republish the deployment |
-| `done (status N)` with N≠0 | the agent itself errored — read the body of that log |
+| `maintenance: source_updated=<sha>` | source fast-forwarded; the same job should republish the deployment |
 
 ## 4. Red flags worth calling out
 
@@ -97,13 +100,14 @@ DEPLOY_DIR=$(cat ~/.good-fellow/deployment-current 2>/dev/null)
 VERSION_RUNNER="$DEPLOY_DIR/run-good-fellow.sh"
 ```
 
-- **Consecutive skips.** Several ticks in a row ending in `skipping this tick` with the
-  same holder PID means a leaked process is holding the lock and nothing is running.
-  The runner self-heals after `2×MAX_RUNTIME+300s`, so if you see this *and* the age
-  is below that threshold, it is genuinely still working; above it, the reclaim logic
-  should have fired — if it didn't, the version runner predates that fix. Verify with
-  `grep -c STALE_AFTER "$VERSION_RUNNER"` and suggest re-running
-  `/onboard` to regenerate it.
+- **Old runner.** `grep -c wait-capacity "$VERSION_RUNNER"` → 0 means the deployment still
+  runs the serial sweep. Suggest `/onboard`.
+- **Nothing starts.** Jobs wait while the log names the same reason for hours. Report that
+  reason with the current memory, load, and the largest processes. The limits are
+  `GOOD_FELLOW_MAX_JOBS` (CPU count), `GOOD_FELLOW_MAX_LOAD_PERCENT` (100), and
+  `GOOD_FELLOW_MIN_AVAILABLE_MB` (2048) in `~/.good-fellow/env`.
+- **No 👀.** `could not leave 👀` in the log means GitHub refused the reaction (a locked
+  conversation, or no access); the job itself is unaffected.
 - **Missing `--add-dir`.** `grep -c 'add-dir' "$VERSION_RUNNER"` → 0
   means unattended sweeps cannot write to `~/<repo>` or `~/.good-fellow/worktrees/`,
   so runs fail silently with nobody to approve the prompt. Suggest regenerating the
@@ -125,11 +129,8 @@ VERSION_RUNNER="$DEPLOY_DIR/run-good-fellow.sh"
   interactive skill symlinks. Any failure means the scheduled code is stale or
   incomplete: suggest re-running `/onboard`. Do not grep the runtime for
   fix-specific strings; that list rots with every rename.
-- **Repeated timeouts.** Consistently hitting the limit means the workload no longer
-  fits in one tick. Suggest raising `GOOD_FELLOW_MAX_RUNTIME` in `~/.good-fellow/env`
-  or narrowing scope in the instruction gist. Current runners clamp values at or above
-  the 20-minute cadence to 1199 seconds with a warning so an older `1800` setting does
-  not brick the schedule.
+- **Repeated timeouts.** The same item hitting the limit again and again needs more time
+  per job. Suggest raising `GOOD_FELLOW_MAX_RUNTIME` in `~/.good-fellow/env`.
 - **Self-imposed deferral.** The same row or issue reported tick after tick as "not
   enough time", "too risky to rush", or "needs a longer run" while each run still had
   more than `GOOD_FELLOW_MIN_REVIEW_SECONDS` left—typically with `done (status 0)` a
@@ -176,15 +177,11 @@ VERSION_RUNNER="$DEPLOY_DIR/run-good-fellow.sh"
   republishing did not; suggest `/onboard`. Report local/gist conflict messages from
   recent logs and suggest `/sync-instructions` rather than overwriting either side.
 
-## 5. Is work moving fairly?
-
-The PR sweep persists its last completed item here:
+## 5. Is work moving?
 
 ```bash
-cat ~/.good-fellow/process-prs.cursor 2>/dev/null
 HANDOFF_TOOL="$DEPLOY_DIR/runtime/skills/process-prs/scripts/pr-handoff.sh"
 "$HANDOFF_TOOL" show
-"$HANDOFF_TOOL" reviewing-key
 "$HANDOFF_TOOL" queue-rows
 for f in ~/.good-fellow/process-prs-handoff-*.state; do
   [ -f "$f" ] || continue
@@ -193,44 +190,25 @@ done
 gh api /notifications --paginate --jq '.[] | [.reason,.repository.full_name,.subject.type,.subject.url,.updated_at] | @tsv' | sort | uniq -c
 ```
 
-Compare the cursor across recent successful ticks and correlate it with each log's
-per-PR outcomes. A moving cursor means round-robin progress even when one run cannot
-finish the inventory. There is no item-count quota: after each completed PR, another
-deep item should start whenever `GOOD_FELLOW_MIN_REVIEW_SECONDS` still fits. An
-unchanged cursor is expected only when the current item has a valid, changing handoff,
-was left untouched due to that review-time floor, or the run failed before classifying
-it. Report the effective review floor from `~/.good-fellow/env` or the version-runner
-default.
+Use `show`; never parse handoff internals. Several handoffs at once are normal, one per PR.
 
-Use `show`; never parse handoff internals. At most one `reviewing` handoff may exist,
-because continuable partial work holds the cursor and must resume before later deep
-work; if two appear, `reviewing-key` self-heals by keeping the newest and deleting
-the rest, so a persisting pair means the deployed runtime predates that fix. A `reviewing` handoff
-plus an unchanged cursor across several sufficiently long successful ticks means work
-is stuck. So does the same row ending several ticks early with no handoff, no advance,
-and nothing posted (logs say the fix or review was "too big for this run") while the
-review floor still had time: `process-prs` must start the work and persist a handoff
-instead, so a runtime that keeps doing this predates that rule—suggest `/onboard`.
-The same defect shows up with a handoff: ticks that end a few minutes in, right after
-saving `reviewing`, with most of the budget unused (logs say the skill "requires"
-stopping once a review is saved mid-way, or that it "checkpointed early to leave time
-for the other skills"). Compare each tick's start/`done` times with
-`GOOD_FELLOW_MAX_RUNTIME`; `reviewing` should end a tick only at its 90-second checkpoint. Missing tools/services must instead be a `blocked` handoff, which keeps
-incomplete evidence and a queue row without forcing priority or counting as coverage.
-Report its prerequisite/probe/recovery action and whether later rows are moving;
-repeated early exits on the same unavailable prerequisite with a `reviewing` handoff
-are a scheduling defect, even when logs end in status 0. For `reviewed` handoffs there
-is exactly one staleness rule: a `reviewed` handoff is healthy while a guarded outcome
-has not yet been safely attempted or confirmed, and stale once its PR's gates have settled or its queue row recurred
-without a confirmed outcome/clear — a completed clean review awaiting CI or
-mergeability should instead show a visible gate-waiting marker and no retained
-handoff. A valid open handoff must appear in `queue-rows` even if GitHub search no
-longer lists that PR; otherwise continuation state has become orphaned from
-scheduling.
-Routed `review_requested`, `assign`, and Discussion
-notifications may remain unread only while their open item still needs its owner
-sweep; a large pile of closed, merged, draft, unassigned, or no-longer-requested
-items means the final receipt-aware cleanup did not run.
+- `reviewing`: the next job resumes it at once. One whose file does not change over several
+  jobs is stuck: compare the jobs' start and `done` times with `GOOD_FELLOW_MAX_RUNTIME`.
+  A job should save `reviewing` only at its 90-second checkpoint; ending minutes in, with
+  most of the budget unused, is the deferral defect of §4.
+- `blocked`: a tool or service is missing. Report its prerequisite, probe, and recovery
+  action. It keeps incomplete evidence and never counts as coverage.
+- `reviewed`: healthy while its outcome could not yet be posted or confirmed, and stale
+  once the PR's gates have settled without an outcome. A clean review that awaits CI or
+  mergeability should instead show a visible gate-waiting marker and no handoff.
+
+An unread notification whose version is in `~/.good-fellow/seen/<thread id>` was handed to
+a job. It may stay unread while the item still needs the user's side. Many unread ones
+about closed, merged, unassigned, or no-longer-requested items mean the final
+`reply-notifications` step does not run. CI, release, and similar notifications without a
+PR, issue, or Discussion start no job and stay unread.
+
+`~/.good-fellow/process-prs.cursor` belongs to manual full sweeps only.
 
 ## 6. What the automation actually accomplished
 
@@ -248,8 +226,8 @@ up) rather than dumping raw JSON.
 
 ## 7. Report
 
-One-line verdict, then: current run (if any), schedule and last fire time, the last
-few runs with outcomes, queue/cursor movement, routed-notification backlog, red flags
+One-line verdict, then: running and waiting jobs, schedule and last tick, the last few
+jobs with outcomes, handoffs, routed-notification backlog, red flags
 with the specific suggested fix, and recent GitHub activity. Keep it short enough to
 read at a glance; no raw log dumps unless something failed, in which case include the
 relevant excerpt.

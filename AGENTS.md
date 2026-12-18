@@ -21,7 +21,7 @@ Skills (each in `skills/<name>/SKILL.md`):
 
 - `onboard` — interactive setup: skill installation, gh login, instruction gist,
   headless auth, generated cron runner. Start here on a fresh machine.
-- `reply-notifications` — final sweep: reply where warranted and reconcile routed
+- `reply-notifications` — last step of every job: reply where warranted and reconcile routed
   notifications against owner-sweep receipts/current state.
 - `join-discussions` — reply to Discussions that @mention the user.
 - `fix-assigned-issues` — fix assigned issues and open PRs.
@@ -42,10 +42,10 @@ Skills (each in `skills/<name>/SKILL.md`):
   promotion PR such as `dev → main` first reads the earlier PRs merged into its head
   so their settled discussions are not reopened; fail closed on incomplete evidence or stale state,
   approve only when clean and review was requested, leave a visible HEAD-bound
-  waiting outcome when external gates block approval, and persist fair round-robin
-  progress plus HEAD/state-bound handoffs across bounded runs).
-- `check-status` — read-only health check: is a sweep running, is cron firing, what
-  did recent runs do, and what specifically to fix when they didn't.
+  waiting outcome when external gates block approval, and persist HEAD/state-bound
+  handoffs across bounded runs).
+- `check-status` — read-only health check: what is running or waiting, is cron firing, what
+  did recent jobs do, and what specifically to fix when they didn't.
 - `sync-instructions` — pull the instruction gist to the local cache, or edit and
   push it back; diffs before overwriting either side.
 
@@ -56,12 +56,15 @@ through an index.
 Only `onboard` and `sync-instructions` change the user's instructions or machine
 setup; `check-status` never changes anything without asking.
 
-The scheduled entry point is `~/.good-fellow/run-good-fellow.sh` (cron, every 30
-minutes) — a stable launcher that atomically selects a versioned runtime/runner pair
-via `~/.good-fellow/deployment-current`. Before invoking a model, its deterministic
-memory gate switches the run to a notice-only pass when available memory is below
-`GOOD_FELLOW_MIN_AVAILABLE_MB` (conventions §7), and its deterministic maintenance
-gate stays offline until the configured interval (48 hours by default),
-then conflict-safely refreshes the instruction cache and cleanly fast-forwards a
-private managed source without touching the user's checkout. Onboard generates these
-machine-local files from `skills/onboard/SKILL.md`; they are not versioned here.
+The entry point is `~/.good-fellow/run-good-fellow.sh` (cron, every minute) — a stable
+launcher that atomically selects a versioned runtime/runner pair via
+`~/.good-fellow/deployment-current`. Each tick reads new notifications, review
+requests, and posts in which the user @mentions their own login (§9), leaves 👀 on what triggered it, and starts one background job per PR, issue, or
+Discussion; jobs run concurrently (conventions §9). When memory, load, or the job limit
+leaves no room, jobs wait in the queue and then run; they are never skipped (§7). An hourly
+sweep, without a model, queues only items whose state no finished job has covered. The
+same sweep starts the deterministic maintenance gate, which stays offline until the
+configured interval (48 hours by default), then conflict-safely refreshes the instruction
+cache and cleanly fast-forwards a private managed source without touching the user's
+checkout. Onboard generates these machine-local files from `skills/onboard/SKILL.md`;
+they are not versioned here.
