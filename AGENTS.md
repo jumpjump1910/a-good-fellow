@@ -33,8 +33,11 @@ Skills (each in `skills/<name>/SKILL.md`):
   CI failure, a conflict — on a release PR whose head is a shared branch such as `dev`
   is made on a new branch cut from the latest `dev` and shipped as a separate PR into
   `dev` via `create-pr`, never pushed to the head directly; a reported race is fixed as
-  its whole class, not one interleaving. Review others' PRs (every critical issue of
-  a HEAD in one comment, grouped by the invariant they break; otherwise a concise,
+  its whole class, not one interleaving. Review others' PRs (only problems the PR
+  introduces are findings — a pre-existing one goes into its own GitHub issue, never
+  a request to the author; every critical issue of
+  a HEAD in one comment, grouped by the invariant they break, and a review that does
+  not approve ends with what the author must do to get approval; otherwise a concise,
   concrete rationale, with bare `LGTM` only for extremely simple changes; every
   completed review also lists what it checked and found sound, and later rounds
   confirm or explicitly overturn those conclusions; a PR into a test branch such as
