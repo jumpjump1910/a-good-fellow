@@ -16,7 +16,9 @@ never issue text.
 
 **Targeted run** (conventions §9): the prompt names one issue. Skip the search in §1
 and take that issue plus its own notifications. If it is closed or not assigned to the
-user, do nothing here and go on to the next skill.
+user, delete only this issue's local checkpoint
+(`rm -rf "$HOME/.good-fellow/issue-checkpoints/<owner>-<repo>-<n>"`), do nothing else
+here, and go on to the next skill.
 
 ## 1. Find assigned issues
 
@@ -111,7 +113,7 @@ same repo. Never touch the user's checked-out branch.
 Create the branch from the repo's default branch tip:
 
 ```bash
-git -C ~/<repo> worktree add --no-track ~/.good-fellow/worktrees/<repo>-issue-<n> -b good-fellow/issue-<n> origin/<default>
+git -C ~/<repo> worktree add --no-track ~/.good-fellow/worktrees/<owner>-<repo>-issue-<n> -b good-fellow/issue-<n> origin/<default>
 ```
 
 To resume an `in-progress` checkpoint (Step 2), cut the worktree from the published
@@ -121,7 +123,7 @@ unexplained branch:
 
 ```bash
 git -C ~/<repo> fetch origin "good-fellow/issue-<n>:refs/good-fellow/issue-<n>" --force
-git -C ~/<repo> worktree add --no-track ~/.good-fellow/worktrees/<repo>-issue-<n> -b good-fellow/issue-<n> refs/good-fellow/issue-<n>
+git -C ~/<repo> worktree add --no-track ~/.good-fellow/worktrees/<owner>-<repo>-issue-<n> -b good-fellow/issue-<n> refs/good-fellow/issue-<n>
 ```
 
 A local checkpoint (Step 4) carries work that never reached a commit. When
@@ -145,7 +147,7 @@ once — the branch lives in our own `good-fellow/` namespace, so removing it ca
 touch the user's work:
 
 ```bash
-git -C ~/<repo> worktree remove --force ~/.good-fellow/worktrees/<repo>-issue-<n>
+git -C ~/<repo> worktree remove --force ~/.good-fellow/worktrees/<owner>-<repo>-issue-<n>
 git -C ~/<repo> worktree prune
 git -C ~/<repo> branch -D good-fellow/issue-<n>
 ```
@@ -202,14 +204,15 @@ the branch onto the current base tip, pushes, and opens the PR with `Fixes #<n>`
 signature and marker). Then comment on the issue linking the PR, with the signature
 and marker (conventions §4). If create-pr
 abandons the run on a base conflict it cannot resolve mechanically, nothing was pushed
-and there is no PR to link: leave the issue for the next sweep, record no receipt, and
-report the conflicting paths. On success remove the worktree AND delete the local
+and there is no PR to link: leave the issue for the next sweep (in a targeted run, the
+`wake-at` of conventions §9, an hour ahead), record no receipt, and report the
+conflicting paths. On success remove the worktree AND delete the local
 branch — the PR and the remote branch carry the work, while a leftover local branch
 only sets a trap for the user's next `git checkout <branch>` (it wins over the
 remote branch and may be stale):
 
 ```bash
-git -C ~/<repo> worktree remove ~/.good-fellow/worktrees/<repo>-issue-<n>
+git -C ~/<repo> worktree remove ~/.good-fellow/worktrees/<owner>-<repo>-issue-<n>
 git -C ~/<repo> worktree prune
 git -C ~/<repo> branch -D good-fellow/issue-<n>
 git -C ~/<repo> update-ref -d refs/good-fellow/issue-<n> 2>/dev/null || true  # resumed runs only
