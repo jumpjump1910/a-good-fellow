@@ -68,7 +68,7 @@ for f in $(ls -t ~/.good-fellow/logs/job-*.log | head -12); do echo "== $f"; tai
 | `queued <id> (<reason>)` | an event arrived; the reason is GitHub's, or `reviewer-added`, `self-mention`, `sweep`, `continue` |
 | `started <id> after Ns in the queue` | the job began; N is how long it waited |
 | `waiting: N job(s) stay queued until there is room (...)` | normal on a busy machine; the jobs run later. Lasting for hours, find what uses the memory or CPU rather than raising the limits |
-| `<id> finished` | clean run; the sweep leaves this item alone until something changes |
+| `<id> finished` | clean agent exit. The hourly sweep revisits an authored PR while CI is failing, even on an unchanged HEAD |
 | `<id> saved partial work; continuing` | the job's time was over with work left; the next one resumes it |
 | `<id> is waiting on something outside` | a `blocked` handoff, or a `reviewed` one from an earlier run; retried hourly |
 | `<id> failed (status ...); retrying in N min` | read that job's log. `died` = the process vanished (reboot, out of memory). `stuck` = it ended cleanly but left an old handoff untouched |

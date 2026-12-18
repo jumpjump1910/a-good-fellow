@@ -65,7 +65,7 @@ launcher that atomically selects a versioned runtime/runner pair via
 requests, and posts in which the user @mentions their own login (§9), leaves 👀 on what triggered it, and starts one background job per PR, issue, or
 Discussion; jobs run concurrently (conventions §9). When memory, load, or the job limit
 leaves no room, jobs wait in the queue and then run; they are never skipped (§7). An hourly
-sweep, without a model, queues only items whose state no finished job has covered. The
+sweep, without a model, queues uncovered items and revisits authored PRs with failing CI. The
 same sweep starts the deterministic maintenance gate, which stays offline until the
 configured interval (48 hours by default), then conflict-safely refreshes the instruction
 cache and cleanly fast-forwards a private managed source without touching the user's

@@ -800,6 +800,29 @@ assert_eq "$(sort "$STUB_GH/ran" | tr '\n' ' ')" '2 7 '
 assert_eq "$(cd "$runner_state/acked" && ls | tr '\n' ' ')" 'pr@acme@app@1 pr@acme@app@2 pr@acme@app@5 pr@acme@app@98 '
 ! grep -E 'unrecorded|@me' "$STUB_GH/reactions" || fail 'a reaction was sent before it was recorded, or a search used @me'
 
+# A previous successful agent exit on failing CI must not suppress the next
+# hourly visit. The same notification fingerprint still suppresses minute loops.
+red='head8,false,false,-,N,failing,dev'
+mkdir -p "$(job_dir 8)"
+printf '%s\n' "$red" > "$(job_dir 8)/handled"
+item 8 "$red" false - false > "$STUB_GH/item-8"
+cat "$STUB_GH/item-8" > "$STUB_GH/involves"
+: > "$STUB_GH/ran"
+for round in 1 2; do
+  printf '%s\n' $((now - 3601)) > "$runner_state/sweep-last"
+  tick | says 'queued pr@acme@app@8 (sweep)' || fail 'unchanged failing CI was forgotten'
+  settle; tick >/dev/null; settle
+  assert_eq "$(wc -l < "$STUB_GH/ran" | tr -d ' ')" "$round"
+done
+item 8 'head8,false,false,-,N,-,dev' false - false > "$STUB_GH/item-8"
+cat "$STUB_GH/item-8" > "$STUB_GH/involves"
+for round in 1 2; do
+  printf '%s\n' $((now - 3601)) > "$runner_state/sweep-last"
+  tick >/dev/null; settle; tick >/dev/null; settle
+done
+assert_eq "$(wc -l < "$STUB_GH/ran" | tr -d ' ')" 3
+: > "$STUB_GH/involves"
+
 # A failed job and one that died without a trace both come back after a delay; a new
 # event cancels the delay. Nothing is ever given up.
 : > "$STUB_GH/ran"
