@@ -787,19 +787,21 @@ review_requests() {
 # gh runs --jq with Go's regexp, which has no backreferences or lookaround, so fences
 # and spans are matched by plain jq instead of by regex.
 CALLS='def run($re): [match($re).captures[0].string] | first;
-  def unfence: reduce split("\n")[] as $l ({f: null, o: []};
+  def unfence: [foreach split("\n")[] as $l ({f: null};
     if .f == null then ($l | run("^[ \t]{0,3}(`{3,}|~{3,})")) as $open |
-      if $open == null then .o += [$l] else .f = $open | .o += [" "] end
+      if $open == null then {f: null, o: $l} else {f: $open, o: " "} end
     else ($l | run("^[ \t]{0,3}(`+|~+)[ \t]*$")) as $close |
-      (if $close != null and $close[0:1] == .f[0:1] and ($close | length) >= (.f | length)
-       then .f = null else . end) | .o += [" "]
-    end) | .o | join("\n");
-  def spans: [match("`+"; "g") | [.offset, .length]] as $r | {i: 0, s: []} |
-    until(.i >= ($r | length); .i as $i |
-      ([range($i + 1; $r | length) | select($r[.][1] == $r[$i][1])] | first) as $j |
-      if $j == null then .i += 1 else .s += [[$r[$i][0], $r[$j][0] + $r[$j][1]]] | .i = $j + 1 end) | .s;
-  def unspan: [split("\n[ \t]*\n"; null)[] | . as $p |
-    reduce ($p | spans | reverse[]) as $s ($p; .[:$s[0]] + " " + .[$s[1]:])] | join("\n\n");
+      {f: (if $close != null and $close[0:1] == .f[0:1] and ($close | length) >= (.f | length)
+           then null else .f end), o: " "}
+    end; .o)] | join("\n");
+  def spans: [match("`+"; "g") | [.offset, .length]] as $r |
+    foreach range(0; $r | length) as $k ({n: 0};
+      if $k < .n then .s = null
+      else ([first(range($k + 1; $r | length) | select($r[.][1] == $r[$k][1]))] | first) as $j |
+        if $j == null then {n: ($k + 1), s: null} else {n: ($j + 1), s: [$r[$k][0], $r[$j][0] + $r[$j][1]]} end
+      end; .s // empty);
+  def unspan: [split("\n[ \t]*\n"; null)[] | explode as $p | [0, (spans[]), length] as $c |
+    [range(0; $c | length; 2) | $p[$c[.]:$c[. + 1]] | implode] | join(" ")] | join("\n\n");
   def call: ((.editor.login // "LOGIN") | ascii_downcase) == ("LOGIN" | ascii_downcase) and
     ((.body // "") | (contains("good-fellow:v1") | not) and
      (gsub("\r\n"; "\n") | unfence | gsub("(?m)^(    |\t).*$"; " ") | unspan |
