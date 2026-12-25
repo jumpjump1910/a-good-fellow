@@ -179,7 +179,13 @@ The scheduled job needs an agent CLI that runs without a human. Check, in order
 1. `claude`: usable if `~/.good-fellow/env` defines `CLAUDE_CODE_OAUTH_TOKEN`, or
    `~/.claude/.credentials.json` exists.
 2. `codex`: usable if `~/.codex/auth.json` exists.
-3. `cursor-agent`: usable if installed and `cursor-agent status` shows a login.
+3. Antigravity (opt in): install `jq` and the official `agy` CLI, run `agy login --no-browser`
+   interactively and verify `agy login --status`. Set `GOOD_FELLOW_ANTIGRAVITY_MODEL`
+   in `~/.good-fellow/env` to an ID from `agy models` to enable it.
+   Explain before enabling that Turbo is on by default. It disables the sandbox
+   and skips most tool approvals. Use `GOOD_FELLOW_ANTIGRAVITY_TURBO=0` for
+   normal CLI permissions.
+4. `cursor-agent`: usable if installed and `cursor-agent status` shows a login.
 
 If none is usable, ask the user to fix it and pause until they have. Have them run
 these **themselves** rather than pasting the token to you — it is a long-lived
@@ -254,8 +260,9 @@ Requirements the generated script must satisfy:
   CI turning green on a PR that awaits approval.
 - **PATH**: cron strips the environment — rebuild a PATH covering `$HOME/.local/bin`,
   `/opt/homebrew/bin`, `/usr/local/bin`, and the system dirs.
-- **Agent choice**: auto-detect in the order claude → codex → cursor-agent
-  (`GOOD_FELLOW_AGENT` selects the first attempt). Any unsuccessful attempt falls back to
+- **Agent choice**: auto-detect in the order claude → codex → opted-in Antigravity → cursor-agent
+  by default. With an explicit `GOOD_FELLOW_AGENT`, try it first, then opted-in
+  Antigravity, then the remaining CLIs. Any unsuccessful attempt falls back to
   an untried available CLI while the shared deadline leaves enough time. Do not classify
   error text to decide whether to retry.
 - **Workspace access**: jobs clone into `~/<repo>` and use `~/.good-fellow/worktrees/`,
@@ -935,10 +942,32 @@ dispatch() {
 # Availability is checked for each candidate; credentials being present do not
 # prove that an agent will actually complete the job.
 agent_available() {
+  local probe_status
   case "$1" in
     claude) command -v claude >/dev/null 2>&1 &&
             { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -s "$HOME/.claude/.credentials.json" ]; } ;;
     codex)  command -v codex >/dev/null 2>&1 && [ -s "$HOME/.codex/auth.json" ] ;;
+    antigravity)
+      AGY_SSH_SESSION=0
+      if [ -z "${GOOD_FELLOW_ANTIGRAVITY_MODEL:-}" ]; then
+        [ "${GOOD_FELLOW_AGENT:-}" != antigravity ] || log "skipping antigravity: set GOOD_FELLOW_ANTIGRAVITY_MODEL"
+        return 1
+      fi
+      if command -v jq >/dev/null 2>&1 && command -v agy >/dev/null 2>&1; then
+        probe_status=0
+        $(timeout_cmd_for 10) agy login --status >/dev/null 2>&1 || probe_status=$?
+        [ "$probe_status" -ne 0 ] || return 0
+        # agy 1.6.4 uses a separate file-backed token store when logged in over SSH.
+        # Cron strips SSH_*, so retry with SSH_CONNECTION=1 only when none are set.
+        if [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] &&
+           [ "$probe_status" -ne 124 ] && [ "$probe_status" -ne 137 ] &&
+           ( export SSH_CONNECTION=1; $(timeout_cmd_for 10) agy login --status >/dev/null 2>&1 ); then
+          AGY_SSH_SESSION=1
+          return 0
+        fi
+      fi
+      log "skipping antigravity: check jq, agy and agy login --status"
+      return 1 ;;
     cursor) command -v cursor-agent >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
@@ -953,6 +982,32 @@ run_agent() {
     codex)  CODEX_HOME="$DEPLOY_DIR/codex-home" $TIMEOUT_CMD codex exec \
               --ignore-user-config --ephemeral --dangerously-bypass-approvals-and-sandbox \
               "$PROMPT" ;;
+    antigravity)
+      # Print mode can exit zero with status SUCCESS even after denying a tool.
+      set -- --no-server --disable-slash-commands --output-format json
+      [ "${GOOD_FELLOW_ANTIGRAVITY_TURBO-1}" != 1 ] || set -- "$@" --dangerously-skip-permissions
+      [ ! -d "$STATE_DIR/worktrees" ] || set -- "$@" --add-dir "$STATE_DIR/worktrees"
+      [ ! -f "$STATE_DIR/agy-settings.json" ] || set -- "$@" --settings "$STATE_DIR/agy-settings.json"
+      # A descendant can inherit stdout and keep a pipe open past the deadline.
+      # Read the regular file as soon as the CLI exits, even on timeout.
+      local output cli_status=0 json_status=0
+      output=$(mktemp "${TMPDIR:-/tmp}/good-fellow-agy.XXXXXX") || return 1
+      (
+        trap 'rm -f "$output"' EXIT
+        # Separate offsets let jq read from byte zero. Unlink before agy
+        # writes so even SIGKILL cannot leave a response on disk by name.
+        exec 3< "$output" 4> "$output" || exit 1
+        rm -f "$output" || exit 1
+        trap - EXIT
+        [ "${AGY_SSH_SESSION:-0}" != 1 ] || export SSH_CONNECTION=1
+        $TIMEOUT_CMD agy "$@" --model "$GOOD_FELLOW_ANTIGRAVITY_MODEL" --print "$PROMPT" </dev/null >&4 3<&- 4>&- || cli_status=$?
+        jq -er 'if (.denied_actions | length) > 0 then error("agy denied tools: \(.denied_actions); partial response: \(.response); error: \(.error)")
+          elif .status == "SUCCESS" and (.response | type == "string" and test("\\S")) then .response
+          else error("agy returned no successful response: \(.error // .status)") end' <&3 || json_status=$?
+        # Empty or truncated JSON must not mask exit 124 or 137.
+        [ "$cli_status" -eq 0 ] || exit "$cli_status"
+        exit "$json_status"
+      ) ;;
     cursor) $TIMEOUT_CMD cursor-agent --print --force "$PROMPT" ;;
   esac
 }
@@ -960,17 +1015,19 @@ run_agent() {
 # CLI gets at most one attempt, including an explicit preference.
 run_prompt() {
   local agent="${GOOD_FELLOW_AGENT:-}" candidate attempted=" " status=1 remaining
-  if [ -z "$agent" ]; then
-    for candidate in claude codex cursor; do
-      if agent_available "$candidate"; then agent=$candidate; break; fi
-    done
-    [ -n "$agent" ] || { log "FATAL: no authenticated agent CLI (claude/codex/cursor-agent); run onboard"; return 78; }
-  fi
-  case "$agent" in claude|codex|cursor) ;; *) log "FATAL: invalid GOOD_FELLOW_AGENT: $agent"; return 64 ;; esac
+  case "$agent" in
+    '') set -- claude codex antigravity cursor ;;
+    antigravity) set -- antigravity claude codex cursor ;;
+    claude|codex|cursor) set -- "$agent" antigravity claude codex cursor ;;
+    *) log "FATAL: invalid GOOD_FELLOW_AGENT: $agent"; return 64 ;;
+  esac
   cd "$REPO_DIR"
-  for candidate in "$agent" claude codex cursor; do
+  for candidate in "$@"; do
     case "$attempted" in *" $candidate "*) continue ;; esac
-    if [ "$attempted" != " " ] && ! agent_available "$candidate"; then continue; fi
+    # Even an explicit agy preference must never start an interactive login.
+    if [ "$candidate" = antigravity ] || [ "$candidate" != "$agent" ]; then
+      agent_available "$candidate" || continue
+    fi
     remaining=$((GOOD_FELLOW_RUN_DEADLINE_EPOCH - $(epoch)))
     if [ "$attempted" != " " ]; then
       if [ "$remaining" -le $((GOOD_FELLOW_MIN_REVIEW_SECONDS + 120)) ]; then
@@ -988,6 +1045,7 @@ run_prompt() {
     run_agent "$agent" || status=$?
     [ "$status" -ne 0 ] || break
   done
+  [ "$attempted" != " " ] || { log "FATAL: no authenticated agent CLI; run onboard"; return 78; }
   [ "$status" -eq 0 ] || log "incomplete after attempts:$attempted(status $status)"
   return "$status"
 }

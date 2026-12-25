@@ -202,7 +202,7 @@ about any other agent you use and it will install there too.
 - verifies a headless agent CLI is authenticated for the scheduled runs — claude via
   `~/.claude/.credentials.json` or `CLAUDE_CODE_OAUTH_TOKEN` in `~/.good-fellow/env`
   (from `claude setup-token`); codex via `~/.codex/auth.json` (from `codex login`);
-  or cursor-agent;
+  cursor-agent, or the optional Antigravity CLI described below;
 - materializes a versioned deployment (runtime + matching version runner) under
   `~/.good-fellow/` so a job cannot observe a source checkout while it is edited;
 - atomically updates `deployment-current` and the stable launcher at
@@ -225,6 +225,45 @@ Each agent is attempted at most once per job.
 Upgrade note: `GOOD_FELLOW_AGENT` used to be an exclusive pin; it is now only the
 first preference, so a machine that set it to keep other installed CLIs from running
 will now see them run as fallbacks when the preferred agent fails.
+
+To enable [Google Antigravity](https://antigravity.google/docs/getting-started/),
+install `jq` and the official `agy` CLI, run `agy login --no-browser` once and pick a model
+ID from `agy models`. For example, set these lines in `~/.good-fellow/env` if
+your account lists this model:
+
+```sh
+GOOD_FELLOW_AGENT=codex
+GOOD_FELLOW_ANTIGRAVITY_MODEL=gemini-4-neon-medium
+```
+
+This tries Codex → Antigravity → Claude → Cursor. With no preferred agent,
+Antigravity follows Codex and precedes Cursor. Set `GOOD_FELLOW_AGENT=antigravity`
+to try it first. The runner skips Antigravity if the model is unset or
+`agy login --status` fails. On headless hosts where `agy login` was run over SSH,
+the runner automatically retries `agy` with `SSH_CONNECTION=1` when cron strips
+`SSH_*` variables and the default keyring lookup fails. Remove the model setting
+to disable it.
+
+**Enabling Antigravity also enables [Turbo](https://antigravity.google/docs/learn/permissions-and-unattended-runs/)
+by default.** The runner passes `--dangerously-skip-permissions`, which disables
+the sandbox and skips most approval prompts. Use this only in a trusted, isolated
+environment. Explicit deny rules still apply.
+
+Set `GOOD_FELLOW_ANTIGRAVITY_TURBO=0` in `~/.good-fellow/env` to use normal CLI
+permissions. Print mode cannot prompt for approval. The runner adds the existing
+`~/.good-fellow/worktrees` directory and passes `~/.good-fellow/agy-settings.json`
+to `agy --settings` if present in either mode.
+
+With Turbo off, a narrow `permissions.allow` list such as `command(git status)`
+will usually trigger fallback. Real jobs need network access for `gh`, shell
+commands with substitutions such as `$(...)`, and writes outside the worktree,
+including `~/<repo>/.git`, `~/.good-fellow/jobs`, handoffs and receipts.
+The dry run uses no tools, so it cannot verify those permissions.
+
+A reported tool denial, empty reply or failed CLI starts the next available agent
+even if the first agent already posted a review. The runner checks the
+`denied_actions` field observed in agy 1.6.4. If a CLI version omits that field,
+a denial with a nonempty success response can go undetected.
 
 Already set up this machine and just want the latest changes? See
 [Upgrading an already-onboarded machine](#upgrading-an-already-onboarded-machine)
