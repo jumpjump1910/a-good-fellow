@@ -599,6 +599,10 @@ if [ "$agent" = agy ]; then
     echo probe >> "$STUB_GH/agy-probes"
     exit "${STUB_LOGIN_STATUS:-0}"
   fi
+  # SIGKILL can bypass cleanup once the CLI starts producing output.
+  for file in "$TMPDIR"/good-fellow-agy.*; do
+    [ ! -e "$file" ] || exit 1
+  done
   printf '%s\n' "$@" > "$STUB_GH/agy-args"
 fi
 printf '%s %s\n' "$agent" "$GOOD_FELLOW_RUN_DEADLINE_EPOCH" >> "$STUB_AGENT_ATTEMPTS"
@@ -684,7 +688,7 @@ if command -v jq >/dev/null 2>&1; then
   echo '{}' > "$runner_state/agy-settings.json"
   try_agy() {
     : > "$STUB_AGENT_ATTEMPTS"
-    run_runner env GOOD_FELLOW_DRY_RUN=1 GOOD_FELLOW_ANTIGRAVITY_MODEL=test-model \
+    run_runner env TMPDIR="$TEMP_ROOT" GOOD_FELLOW_DRY_RUN=1 GOOD_FELLOW_ANTIGRAVITY_MODEL=test-model \
       GOOD_FELLOW_AGENT=codex STUB_CODEX_STATUS=2 "$@" "$runner" > "$TEMP_ROOT/agy.out" || return 1
     cut -d ' ' -f 1 "$STUB_AGENT_ATTEMPTS"
   }

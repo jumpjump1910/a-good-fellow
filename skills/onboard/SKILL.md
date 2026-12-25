@@ -981,10 +981,15 @@ run_agent() {
       output=$(mktemp "${TMPDIR:-/tmp}/good-fellow-agy.XXXXXX") || return 1
       (
         trap 'rm -f "$output"' EXIT
-        $TIMEOUT_CMD agy "$@" --model "$GOOD_FELLOW_ANTIGRAVITY_MODEL" --print "$PROMPT" </dev/null > "$output" || cli_status=$?
+        # Separate offsets let jq read from byte zero. Unlink before agy
+        # writes so even SIGKILL cannot leave a response on disk by name.
+        exec 3< "$output" 4> "$output" || exit 1
+        rm -f "$output" || exit 1
+        trap - EXIT
+        $TIMEOUT_CMD agy "$@" --model "$GOOD_FELLOW_ANTIGRAVITY_MODEL" --print "$PROMPT" </dev/null >&4 3<&- 4>&- || cli_status=$?
         jq -er 'if (.denied_actions | length) > 0 then error("agy denied tools: \(.denied_actions); partial response: \(.response); error: \(.error)")
           elif .status == "SUCCESS" and (.response | type == "string" and test("\\S")) then .response
-          else error("agy returned no successful response: \(.error // .status)") end' < "$output" || json_status=$?
+          else error("agy returned no successful response: \(.error // .status)") end' <&3 || json_status=$?
         # Empty or truncated JSON must not mask exit 124 or 137.
         [ "$cli_status" -eq 0 ] || exit "$cli_status"
         exit "$json_status"
