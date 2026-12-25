@@ -339,10 +339,10 @@ unknown. If blocked, explain why with the failing step and log evidence.
 routes, including on resume. They override the shared-head search, branch
 naming and reply instructions for CI.
 
-1. Check prior links on the original PR and search open and merged PRs against
+1. Check prior links on the original PR and search PRs in all states against
    the destination branch by test name or failing step (paginate matches).
    Verify the cause across source PRs. Reuse a matching open fix. If the
-   destination already contains the fix, cite the commit instead.
+   failure no longer reproduces because the fix landed, cite the commit.
 2. Parallel jobs must converge on one remote branch. Use the same publication
    repository (the destination when writable, otherwise the user's fork) and
    `good-fellow/ci-<digest>`. Use the SHA-256 of the destination repository,
@@ -351,15 +351,22 @@ naming and reply instructions for CI.
    source PR numbers, run IDs and SHAs. Keep local branches item-specific.
    Use the publication remote and this remote branch for `create-pr`'s
    published-branch check and push.
-3. Check the remote ref and exact head/base PR before starting and again
-   before publishing. If the destination tip moved, recheck the defect and
-   sync before continuing. If the ref is absent, test and plain-push to it.
-   If the ref exists, verify the diff and reuse the open PR or finish opening one
-   for a tested push missing its PR. Recheck the destination after a merge.
-   Never reopen rejected work, overwrite unrelated work or pick another
-   suffix. Report any such collision with the ref and PR details. On a push
-   or PR creation race or uncertain result, re-read both before doing anything
-   else. Reuse the winner, or report the blocker if it cannot be verified.
+3. Before starting and again before publishing, check the remote ref and
+   paginate exact head/base PRs in **all states**, even for a deleted ref.
+   Check why earlier PRs closed. If the proposed fix was rejected, report
+   the PR and stop even if the branch is gone. If the destination moved,
+   sync and verify the defect again.
+   - For a missing ref, start from the latest destination under the same
+     name. If the ref still points to the last merged PR's head, merge the
+     destination into that branch. In either case a confirmed recurrence
+     after a merge needs a new fix commit and a new PR.
+   - For any other existing tip, verify the diff and reuse the open PR or
+     finish opening one for a tested push missing its PR. Report unrelated
+     work with the ref and PR details. Never overwrite it or pick another
+     suffix.
+   - Test before a plain push. On a push or PR creation race or uncertain
+     result, re-read both ref and PR history before doing anything else.
+     Reuse the winner or report the blocker if it cannot be verified.
 4. Include the failing test or step, cause and source PR link in a new fix PR.
    After verifying the fix PR, link it once from each affected PR as that
    job handles it. This satisfies the shared-head reply below. Say it awaits
@@ -502,15 +509,15 @@ the partial fix as "Fixes larger than one tick" below describes.
 
 ### Fixes larger than one tick
 
-An own-PR fix—pushed to the head branch, or built on a separate fix branch for a shared
-integration head—may need more than one tick. Persist it like a partial review instead
-of skipping the row or restarting from nothing each tick:
+An own-PR fix, including a separate shared-head or independent base fix, may
+need more than one tick. Save progress as for a partial review.
 
 - At the 90-second checkpoint (§1), with fix work still continuable, save `reviewing`
   against the guarded snapshot. Reuse §2B Step 4's fixed payload keys: `findings` holds
   each open item's verdict and remaining plan, `tests` the checks already run and their
-  results, and `evidence` the recorded base commit (the snapshot HEAD, or the fetched
-  head-branch tip for a separate fix branch) plus the uncommitted work as
+  results, and `evidence` the recorded base commit (snapshot HEAD for a direct
+  push, fetched head-branch tip for a shared head, or fetched target base tip
+  for an independent base fix) plus the uncommitted work as
   `git diff --binary` text. If the patch would exceed the payload limit, store the plan
   without it; the next tick redoes the edits from the plan. Never commit or push
   partial work to carry progress. An unfinished conflict merge is always carried
