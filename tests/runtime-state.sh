@@ -613,7 +613,10 @@ case "$agent" in
   codex) status=${STUB_CODEX_STATUS:-0} ;;
   agy)
     case ${STUB_AGY_RESULT:-ok} in
-      denied) echo '{"status":"SUCCESS","response":"partial","denied_actions":[{}]}' ;;
+      denied) echo '{"status":"SUCCESS","response":"partial","denied_actions":[{"tool":"terminal"}]}' ;;
+      error) echo '{"status":"ERROR","error":"quota exhausted"}' ;;
+      timeout) exit 124 ;;
+      killed) printf '{'; exit 137 ;;
       empty) echo '{"status":"SUCCESS","response":""}' ;;
       *) echo '{"status":"SUCCESS","response":"GOOD_FELLOW_DRY_RUN_OK"}' ;;
     esac
@@ -686,12 +689,22 @@ if command -v jq >/dev/null 2>&1; then
   grep -Fxq "$runner_state/agy-settings.json" "$STUB_GH/agy-args" || fail 'missing agy settings'
   assert_eq "$(try_agy STUB_LOGIN_STATUS=1)" $'codex\nclaude\ncursor-agent'
   assert_eq "$(try_agy STUB_AGY_RESULT=denied)" $'codex\nagy\nclaude\ncursor-agent'
+  grep -F 'terminal' "$TEMP_ROOT/agy.out" | grep -F 'partial' >/dev/null || fail 'missing denial details'
+  assert_eq "$(try_agy STUB_AGY_RESULT=error)" $'codex\nagy\nclaude\ncursor-agent'
+  grep -F 'quota exhausted' "$TEMP_ROOT/agy.out" >/dev/null || fail 'missing agy error'
+  for result in timeout killed; do
+    status=124
+    [ "$result" != killed ] || status=137
+    assert_eq "$(try_agy STUB_AGY_RESULT="$result")" $'codex\nagy\nclaude\ncursor-agent'
+    grep -F "antigravity failed (status $status)" "$TEMP_ROOT/agy.out" >/dev/null ||
+      fail "JSON parsing masked agy status $status"
+  done
   assert_eq "$(try_agy STUB_AGY_RESULT=empty)" $'codex\nagy\nclaude\ncursor-agent'
   assert_eq "$(try_agy STUB_AGY_STATUS=1)" $'codex\nagy\nclaude\ncursor-agent'
   assert_eq "$(try_agy GOOD_FELLOW_AGENT=antigravity)" agy
   assert_eq "$(try_agy GOOD_FELLOW_AGENT=)" $'claude\ncodex\nagy'
   assert_eq "$(try_agy STUB_CODEX_STATUS=0)" codex
-  assert_eq "$(wc -l < "$STUB_GH/agy-probes" | tr -d ' ')" 8
+  assert_eq "$(wc -l < "$STUB_GH/agy-probes" | tr -d ' ')" 11
 else
   printf 'runtime state tests: jq not found, skipped Antigravity checks\n' >&2
 fi

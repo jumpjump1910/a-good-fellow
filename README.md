@@ -249,10 +249,18 @@ environment. Explicit deny rules still apply.
 Set `GOOD_FELLOW_ANTIGRAVITY_TURBO=0` in `~/.good-fellow/env` to use normal CLI
 permissions. Print mode cannot prompt for approval. The runner adds the existing
 `~/.good-fellow/worktrees` directory and passes `~/.good-fellow/agy-settings.json`
-to `agy --settings` if present in either mode. With Turbo off, use
-`permissions.allow` for trusted commands, for example
-`{"permissions":{"allow":["command(git status)"]}}`.
-A denied tool, empty reply or failed CLI triggers the next available agent.
+to `agy --settings` if present in either mode.
+
+With Turbo off, a narrow `permissions.allow` list such as `command(git status)`
+will usually trigger fallback. Real jobs need network access for `gh`, shell
+commands with substitutions such as `$(...)`, and writes outside the worktree,
+including `~/<repo>/.git`, `~/.good-fellow/jobs`, handoffs and receipts.
+The dry run uses no tools, so it cannot verify those permissions.
+
+A reported tool denial, empty reply or failed CLI starts the next available agent
+even if the first agent already posted a review. The runner checks the
+`denied_actions` field observed in agy 1.6.4. If a CLI version omits that field,
+a denial with a nonempty success response can go undetected.
 
 Already set up this machine and just want the latest changes? See
 [Upgrading an already-onboarded machine](#upgrading-an-already-onboarded-machine)

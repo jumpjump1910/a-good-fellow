@@ -975,10 +975,16 @@ run_agent() {
       [ "${GOOD_FELLOW_ANTIGRAVITY_TURBO-1}" != 1 ] || set -- "$@" --dangerously-skip-permissions
       [ ! -d "$STATE_DIR/worktrees" ] || set -- "$@" --add-dir "$STATE_DIR/worktrees"
       [ ! -f "$STATE_DIR/agy-settings.json" ] || set -- "$@" --settings "$STATE_DIR/agy-settings.json"
+      local -a statuses
       $TIMEOUT_CMD agy "$@" --model "$GOOD_FELLOW_ANTIGRAVITY_MODEL" --print "$PROMPT" </dev/null |
-        jq -er 'if (.denied_actions | length) > 0 then error("agy denied tools; check agy-settings.json")
+        jq -er 'if (.denied_actions | length) > 0 then error("agy denied tools: \(.denied_actions); partial response: \(.response); error: \(.error)")
           elif .status == "SUCCESS" and (.response | type == "string" and test("\\S")) then .response
-          else error("agy returned no successful response") end' ;;
+          else error("agy returned no successful response: \(.error // .status)") end' || {
+          # Empty or truncated JSON after a timeout must not mask exit 124 or 137.
+          statuses=("${PIPESTATUS[@]}")
+          if [ "${statuses[0]}" -ne 0 ]; then return "${statuses[0]}"; fi
+          return "${statuses[1]}"
+        } ;;
     cursor) $TIMEOUT_CMD cursor-agent --print --force "$PROMPT" ;;
   esac
 }
