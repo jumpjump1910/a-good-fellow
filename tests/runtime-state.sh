@@ -677,8 +677,13 @@ if command -v jq >/dev/null 2>&1; then
   }
   assert_eq "$(try_agy)" $'codex\nagy'
   assert_eq "$(cat "$STUB_GH/agy-args")" "$(printf '%s\n' --no-server --disable-slash-commands \
-    --output-format json --add-dir "$runner_state/worktrees" --settings "$runner_state/agy-settings.json" \
+    --output-format json --dangerously-skip-permissions --add-dir "$runner_state/worktrees" --settings "$runner_state/agy-settings.json" \
     --model test-model --print 'Reply with exactly GOOD_FELLOW_DRY_RUN_OK and nothing else.')"
+  assert_eq "$(try_agy GOOD_FELLOW_ANTIGRAVITY_TURBO=0)" $'codex\nagy'
+  if grep -Fxq -- '--dangerously-skip-permissions' "$STUB_GH/agy-args"; then
+    fail 'Antigravity Turbo opt-out was ignored'
+  fi
+  grep -Fxq "$runner_state/agy-settings.json" "$STUB_GH/agy-args" || fail 'missing agy settings'
   assert_eq "$(try_agy STUB_LOGIN_STATUS=1)" $'codex\nclaude\ncursor-agent'
   assert_eq "$(try_agy STUB_AGY_RESULT=denied)" $'codex\nagy\nclaude\ncursor-agent'
   assert_eq "$(try_agy STUB_AGY_RESULT=empty)" $'codex\nagy\nclaude\ncursor-agent'
@@ -686,7 +691,7 @@ if command -v jq >/dev/null 2>&1; then
   assert_eq "$(try_agy GOOD_FELLOW_AGENT=antigravity)" agy
   assert_eq "$(try_agy GOOD_FELLOW_AGENT=)" $'claude\ncodex\nagy'
   assert_eq "$(try_agy STUB_CODEX_STATUS=0)" codex
-  assert_eq "$(wc -l < "$STUB_GH/agy-probes" | tr -d ' ')" 7
+  assert_eq "$(wc -l < "$STUB_GH/agy-probes" | tr -d ' ')" 8
 else
   printf 'runtime state tests: jq not found, skipped Antigravity checks\n' >&2
 fi

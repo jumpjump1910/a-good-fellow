@@ -241,10 +241,17 @@ Antigravity follows Codex and precedes Cursor. Set `GOOD_FELLOW_AGENT=antigravit
 to try it first. The runner skips Antigravity if the model is unset or
 `agy login --status` fails. Remove the model setting to disable it.
 
-Print mode cannot prompt for tool permissions. The runner adds the existing
+**Enabling Antigravity also enables [Turbo](https://antigravity.google/docs/learn/permissions-and-unattended-runs/)
+by default.** The runner passes `--dangerously-skip-permissions`, which disables
+the sandbox and skips most approval prompts. Use this only in a trusted, isolated
+environment. Explicit deny rules still apply.
+
+Set `GOOD_FELLOW_ANTIGRAVITY_TURBO=0` in `~/.good-fellow/env` to use normal CLI
+permissions. Print mode cannot prompt for approval. The runner adds the existing
 `~/.good-fellow/worktrees` directory and passes `~/.good-fellow/agy-settings.json`
-to `agy --settings` if present. Use session-specific `permissions.allow` rules
-for commands you trust, for example `{"permissions":{"allow":["command(git status)"]}}`.
+to `agy --settings` if present in either mode. With Turbo off, use
+`permissions.allow` for trusted commands, for example
+`{"permissions":{"allow":["command(git status)"]}}`.
 A denied tool, empty reply or failed CLI triggers the next available agent.
 
 Already set up this machine and just want the latest changes? See

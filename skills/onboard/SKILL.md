@@ -182,6 +182,9 @@ The scheduled job needs an agent CLI that runs without a human. Check, in order
 3. Antigravity (opt in): install `jq` and the official `agy` CLI, run `agy login --no-browser`
    interactively and verify `agy login --status`. Set `GOOD_FELLOW_ANTIGRAVITY_MODEL`
    in `~/.good-fellow/env` to an ID from `agy models` to enable it.
+   Explain before enabling that Turbo is on by default. It disables the sandbox
+   and skips most tool approvals. Use `GOOD_FELLOW_ANTIGRAVITY_TURBO=0` for
+   normal CLI permissions.
 4. `cursor-agent`: usable if installed and `cursor-agent status` shows a login.
 
 If none is usable, ask the user to fix it and pause until they have. Have them run
@@ -969,6 +972,7 @@ run_agent() {
     antigravity)
       # Print mode can exit zero with status SUCCESS even after denying a tool.
       set -- --no-server --disable-slash-commands --output-format json
+      [ "${GOOD_FELLOW_ANTIGRAVITY_TURBO-1}" != 1 ] || set -- "$@" --dangerously-skip-permissions
       [ ! -d "$STATE_DIR/worktrees" ] || set -- "$@" --add-dir "$STATE_DIR/worktrees"
       [ ! -f "$STATE_DIR/agy-settings.json" ] || set -- "$@" --settings "$STATE_DIR/agy-settings.json"
       $TIMEOUT_CMD agy "$@" --model "$GOOD_FELLOW_ANTIGRAVITY_MODEL" --print "$PROMPT" </dev/null |
