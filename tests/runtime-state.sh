@@ -590,10 +590,17 @@ RUNNER_GH_STUB
 mkdir -p "$runner_home/.codex"
 printf '{"stub":true}\n' > "$runner_home/.codex/auth.json"
 export STUB_AGENT_ATTEMPTS="$TEMP_ROOT/agent-attempts"
-for agent in claude codex cursor-agent; do
+for agent in claude codex cursor-agent agy; do
   cat > "$runner_home/.local/bin/$agent" <<'AGENT_STUB'
 #!/usr/bin/env bash
 agent=${0##*/}
+if [ "$agent" = agy ]; then
+  if [ "$*" = "login --status" ]; then
+    echo probe >> "$STUB_GH/agy-probes"
+    exit "${STUB_LOGIN_STATUS:-0}"
+  fi
+  printf '%s\n' "$@" > "$STUB_GH/agy-args"
+fi
 printf '%s %s\n' "$agent" "$GOOD_FELLOW_RUN_DEADLINE_EPOCH" >> "$STUB_AGENT_ATTEMPTS"
 target=$(printf '%s\n' "$*" | sed -n 's/.*Target: .* number \([0-9]*\)\..*/\1/p')
 [ -z "$target" ] || printf '%s\n' "$target" >> "$STUB_GH/ran"
@@ -604,6 +611,13 @@ while [ -n "$target" ] && [ -f "$STUB_GH/hold" ]; do sleep 0.1; done
 case "$agent" in
   claude) status=${STUB_CLAUDE_STATUS:-1} ;;
   codex) status=${STUB_CODEX_STATUS:-0} ;;
+  agy)
+    case ${STUB_AGY_RESULT:-ok} in
+      denied) echo '{"status":"SUCCESS","response":"partial","denied_actions":[{}]}' ;;
+      empty) echo '{"status":"SUCCESS","response":""}' ;;
+      *) echo '{"status":"SUCCESS","response":"GOOD_FELLOW_DRY_RUN_OK"}' ;;
+    esac
+    exit "${STUB_AGY_STATUS:-0}" ;;
   cursor-agent) status=${STUB_CURSOR_STATUS:-0} ;;
 esac
 if [ "$status" -eq 0 ]; then printf 'GOOD_FELLOW_DRY_RUN_OK.\n'
@@ -651,6 +665,31 @@ mv "$runner_home/.codex/auth.json" "$runner_home/.codex/auth.saved"
 run_runner env GOOD_FELLOW_DRY_RUN=1 "$runner" > /dev/null
 assert_eq "$(cut -d ' ' -f 1 "$STUB_AGENT_ATTEMPTS")" $'claude\ncursor-agent'
 mv "$runner_home/.codex/auth.saved" "$runner_home/.codex/auth.json"
+[ ! -e "$STUB_GH/agy-probes" ] || fail 'unconfigured agy contacted the login service'
+if command -v jq >/dev/null 2>&1; then
+  mkdir -p "$runner_state/worktrees"
+  echo '{}' > "$runner_state/agy-settings.json"
+  try_agy() {
+    : > "$STUB_AGENT_ATTEMPTS"
+    run_runner env GOOD_FELLOW_DRY_RUN=1 GOOD_FELLOW_ANTIGRAVITY_MODEL=test-model \
+      GOOD_FELLOW_AGENT=codex STUB_CODEX_STATUS=2 "$@" "$runner" > "$TEMP_ROOT/agy.out" || return 1
+    cut -d ' ' -f 1 "$STUB_AGENT_ATTEMPTS"
+  }
+  assert_eq "$(try_agy)" $'codex\nagy'
+  assert_eq "$(cat "$STUB_GH/agy-args")" "$(printf '%s\n' --no-server --disable-slash-commands \
+    --output-format json --add-dir "$runner_state/worktrees" --settings "$runner_state/agy-settings.json" \
+    --model test-model --print 'Reply with exactly GOOD_FELLOW_DRY_RUN_OK and nothing else.')"
+  assert_eq "$(try_agy STUB_LOGIN_STATUS=1)" $'codex\nclaude\ncursor-agent'
+  assert_eq "$(try_agy STUB_AGY_RESULT=denied)" $'codex\nagy\nclaude\ncursor-agent'
+  assert_eq "$(try_agy STUB_AGY_RESULT=empty)" $'codex\nagy\nclaude\ncursor-agent'
+  assert_eq "$(try_agy STUB_AGY_STATUS=1)" $'codex\nagy\nclaude\ncursor-agent'
+  assert_eq "$(try_agy GOOD_FELLOW_AGENT=antigravity)" agy
+  assert_eq "$(try_agy GOOD_FELLOW_AGENT=)" $'claude\ncodex\nagy'
+  assert_eq "$(try_agy STUB_CODEX_STATUS=0)" codex
+  assert_eq "$(wc -l < "$STUB_GH/agy-probes" | tr -d ' ')" 7
+else
+  printf 'runtime state tests: jq not found, skipped Antigravity checks\n' >&2
+fi
 short_status=0
 short_output=$(run_runner env GOOD_FELLOW_DRY_RUN=1 GOOD_FELLOW_MAX_RUNTIME=200 \
   GOOD_FELLOW_MIN_REVIEW_SECONDS=80 STUB_CLAUDE_STATUS=1 "$runner") || short_status=$?

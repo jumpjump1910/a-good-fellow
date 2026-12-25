@@ -202,7 +202,7 @@ about any other agent you use and it will install there too.
 - verifies a headless agent CLI is authenticated for the scheduled runs — claude via
   `~/.claude/.credentials.json` or `CLAUDE_CODE_OAUTH_TOKEN` in `~/.good-fellow/env`
   (from `claude setup-token`); codex via `~/.codex/auth.json` (from `codex login`);
-  or cursor-agent;
+  cursor-agent, or the optional Antigravity CLI described below;
 - materializes a versioned deployment (runtime + matching version runner) under
   `~/.good-fellow/` so a job cannot observe a source checkout while it is edited;
 - atomically updates `deployment-current` and the stable launcher at
@@ -225,6 +225,27 @@ Each agent is attempted at most once per job.
 Upgrade note: `GOOD_FELLOW_AGENT` used to be an exclusive pin; it is now only the
 first preference, so a machine that set it to keep other installed CLIs from running
 will now see them run as fallbacks when the preferred agent fails.
+
+To enable [Google Antigravity](https://antigravity.google/docs/getting-started/),
+install `jq` and the official `agy` CLI, run `agy login --no-browser` once and pick a model
+ID from `agy models`. For example, set these lines in `~/.good-fellow/env` if
+your account lists this model:
+
+```sh
+GOOD_FELLOW_AGENT=codex
+GOOD_FELLOW_ANTIGRAVITY_MODEL=gemini-4-neon-medium
+```
+
+This tries Codex → Antigravity → Claude → Cursor. With no preferred agent,
+Antigravity follows Codex and precedes Cursor. Set `GOOD_FELLOW_AGENT=antigravity`
+to try it first. The runner skips Antigravity if the model is unset or
+`agy login --status` fails. Remove the model setting to disable it.
+
+Print mode cannot prompt for tool permissions. The runner adds the existing
+`~/.good-fellow/worktrees` directory and passes `~/.good-fellow/agy-settings.json`
+to `agy --settings` if present. Use session-specific `permissions.allow` rules
+for commands you trust, for example `{"permissions":{"allow":["command(git status)"]}}`.
+A denied tool, empty reply or failed CLI triggers the next available agent.
 
 Already set up this machine and just want the latest changes? See
 [Upgrading an already-onboarded machine](#upgrading-an-already-onboarded-machine)
