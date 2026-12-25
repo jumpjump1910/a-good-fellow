@@ -615,7 +615,17 @@ case "$agent" in
     case ${STUB_AGY_RESULT:-ok} in
       denied) echo '{"status":"SUCCESS","response":"partial","denied_actions":[{"tool":"terminal"}]}' ;;
       error) echo '{"status":"ERROR","error":"quota exhausted"}' ;;
-      timeout) exit 124 ;;
+      timeout)
+        # Keep stdout open until the next agent starts. Waiting for EOF here
+        # would prevent fallback until this child gives up.
+        (
+          for ((i=0; i<50; i++)); do
+            grep -q '^claude ' "$STUB_AGENT_ATTEMPTS" && exit 0
+            sleep 0.1
+          done
+          touch "$STUB_GH/blocked-fallback"
+        ) 2>/dev/null &
+        exit 124 ;;
       killed) printf '{'; exit 137 ;;
       empty) echo '{"status":"SUCCESS","response":""}' ;;
       *) echo '{"status":"SUCCESS","response":"GOOD_FELLOW_DRY_RUN_OK"}' ;;
@@ -699,6 +709,7 @@ if command -v jq >/dev/null 2>&1; then
     grep -F "antigravity failed (status $status)" "$TEMP_ROOT/agy.out" >/dev/null ||
       fail "JSON parsing masked agy status $status"
   done
+  [ ! -e "$STUB_GH/blocked-fallback" ] || fail 'agy descendant held up fallback'
   assert_eq "$(try_agy STUB_AGY_RESULT=empty)" $'codex\nagy\nclaude\ncursor-agent'
   assert_eq "$(try_agy STUB_AGY_STATUS=1)" $'codex\nagy\nclaude\ncursor-agent'
   assert_eq "$(try_agy GOOD_FELLOW_AGENT=antigravity)" agy

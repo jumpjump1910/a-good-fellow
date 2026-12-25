@@ -975,16 +975,20 @@ run_agent() {
       [ "${GOOD_FELLOW_ANTIGRAVITY_TURBO-1}" != 1 ] || set -- "$@" --dangerously-skip-permissions
       [ ! -d "$STATE_DIR/worktrees" ] || set -- "$@" --add-dir "$STATE_DIR/worktrees"
       [ ! -f "$STATE_DIR/agy-settings.json" ] || set -- "$@" --settings "$STATE_DIR/agy-settings.json"
-      local -a statuses
-      $TIMEOUT_CMD agy "$@" --model "$GOOD_FELLOW_ANTIGRAVITY_MODEL" --print "$PROMPT" </dev/null |
+      # A descendant can inherit stdout and keep a pipe open past the deadline.
+      # Read the regular file as soon as the CLI exits, even on timeout.
+      local output cli_status=0 json_status=0
+      output=$(mktemp "${TMPDIR:-/tmp}/good-fellow-agy.XXXXXX") || return 1
+      (
+        trap 'rm -f "$output"' EXIT
+        $TIMEOUT_CMD agy "$@" --model "$GOOD_FELLOW_ANTIGRAVITY_MODEL" --print "$PROMPT" </dev/null > "$output" || cli_status=$?
         jq -er 'if (.denied_actions | length) > 0 then error("agy denied tools: \(.denied_actions); partial response: \(.response); error: \(.error)")
           elif .status == "SUCCESS" and (.response | type == "string" and test("\\S")) then .response
-          else error("agy returned no successful response: \(.error // .status)") end' || {
-          # Empty or truncated JSON after a timeout must not mask exit 124 or 137.
-          statuses=("${PIPESTATUS[@]}")
-          if [ "${statuses[0]}" -ne 0 ]; then return "${statuses[0]}"; fi
-          return "${statuses[1]}"
-        } ;;
+          else error("agy returned no successful response: \(.error // .status)") end' < "$output" || json_status=$?
+        # Empty or truncated JSON must not mask exit 124 or 137.
+        [ "$cli_status" -eq 0 ] || exit "$cli_status"
+        exit "$json_status"
+      ) ;;
     cursor) $TIMEOUT_CMD cursor-agent --print --force "$PROMPT" ;;
   esac
 }
