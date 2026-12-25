@@ -596,14 +596,20 @@ for agent in claude codex cursor-agent agy; do
 agent=${0##*/}
 if [ "$agent" = agy ]; then
   if [ "$*" = "login --status" ]; then
-    echo probe >> "$STUB_GH/agy-probes"
+    echo "probe:${SSH_CONNECTION:-}" >> "$STUB_GH/agy-probes"
+    if [ "${STUB_LOGIN_SSH_ONLY:-0}" = 1 ]; then
+      [ -n "${SSH_CONNECTION:-}" ] && exit 0 || exit 1
+    fi
     exit "${STUB_LOGIN_STATUS:-0}"
   fi
   # SIGKILL can bypass cleanup once the CLI starts producing output.
   for file in "$TMPDIR"/good-fellow-agy.*; do
     [ ! -e "$file" ] || exit 1
   done
+  printf '%s\n' "${SSH_CONNECTION:-}" > "$STUB_GH/agy-ssh"
   printf '%s\n' "$@" > "$STUB_GH/agy-args"
+elif [ "${STUB_RECORD_CLAUDE_SSH:-0}" = 1 ] && [ "$agent" = claude ]; then
+  printf '%s\n' "${SSH_CONNECTION:-}" > "$STUB_GH/claude-ssh"
 fi
 printf '%s %s\n' "$agent" "$GOOD_FELLOW_RUN_DEADLINE_EPOCH" >> "$STUB_AGENT_ATTEMPTS"
 target=$(printf '%s\n' "$*" | sed -n 's/.*Target: .* number \([0-9]*\)\..*/\1/p')
@@ -688,11 +694,15 @@ if command -v jq >/dev/null 2>&1; then
   echo '{}' > "$runner_state/agy-settings.json"
   try_agy() {
     : > "$STUB_AGENT_ATTEMPTS"
-    run_runner env TMPDIR="$TEMP_ROOT" GOOD_FELLOW_DRY_RUN=1 GOOD_FELLOW_ANTIGRAVITY_MODEL=test-model \
-      GOOD_FELLOW_AGENT=codex STUB_CODEX_STATUS=2 "$@" "$runner" > "$TEMP_ROOT/agy.out" || return 1
+    (
+      unset SSH_CONNECTION SSH_CLIENT SSH_TTY
+      run_runner env TMPDIR="$TEMP_ROOT" GOOD_FELLOW_DRY_RUN=1 GOOD_FELLOW_ANTIGRAVITY_MODEL=test-model \
+        GOOD_FELLOW_AGENT=codex STUB_CODEX_STATUS=2 "$@" "$runner" > "$TEMP_ROOT/agy.out"
+    ) || return 1
     cut -d ' ' -f 1 "$STUB_AGENT_ATTEMPTS"
   }
   assert_eq "$(try_agy)" $'codex\nagy'
+  assert_eq "$(cat "$STUB_GH/agy-ssh")" ''
   assert_eq "$(cat "$STUB_GH/agy-args")" "$(printf '%s\n' --no-server --disable-slash-commands \
     --output-format json --dangerously-skip-permissions --add-dir "$runner_state/worktrees" --settings "$runner_state/agy-settings.json" \
     --model test-model --print 'Reply with exactly GOOD_FELLOW_DRY_RUN_OK and nothing else.')"
@@ -701,7 +711,21 @@ if command -v jq >/dev/null 2>&1; then
     fail 'Antigravity Turbo opt-out was ignored'
   fi
   grep -Fxq "$runner_state/agy-settings.json" "$STUB_GH/agy-args" || fail 'missing agy settings'
+  : > "$STUB_GH/agy-probes"
+  assert_eq "$(try_agy STUB_LOGIN_SSH_ONLY=1)" $'codex\nagy'
+  assert_eq "$(cat "$STUB_GH/agy-probes")" $'probe:\nprobe:1'
+  assert_eq "$(cat "$STUB_GH/agy-ssh")" '1'
+  assert_eq "$(try_agy STUB_LOGIN_SSH_ONLY=1 STUB_AGY_RESULT=error STUB_RECORD_CLAUDE_SSH=1)" $'codex\nagy\nclaude\ncursor-agent'
+  assert_eq "$(cat "$STUB_GH/claude-ssh")" ''
+  : > "$STUB_GH/agy-probes"
+  assert_eq "$(try_agy STUB_LOGIN_STATUS=124)" $'codex\nclaude\ncursor-agent'
+  assert_eq "$(cat "$STUB_GH/agy-probes")" 'probe:'
+  : > "$STUB_GH/agy-probes"
+  assert_eq "$(try_agy SSH_CONNECTION=already STUB_LOGIN_STATUS=1)" $'codex\nclaude\ncursor-agent'
+  assert_eq "$(cat "$STUB_GH/agy-probes")" 'probe:already'
+  : > "$STUB_GH/agy-probes"
   assert_eq "$(try_agy STUB_LOGIN_STATUS=1)" $'codex\nclaude\ncursor-agent'
+  assert_eq "$(cat "$STUB_GH/agy-probes")" $'probe:\nprobe:1'
   assert_eq "$(try_agy STUB_AGY_RESULT=denied)" $'codex\nagy\nclaude\ncursor-agent'
   grep -F 'terminal' "$TEMP_ROOT/agy.out" | grep -F 'partial' >/dev/null || fail 'missing denial details'
   assert_eq "$(try_agy STUB_AGY_RESULT=error)" $'codex\nagy\nclaude\ncursor-agent'
@@ -719,7 +743,7 @@ if command -v jq >/dev/null 2>&1; then
   assert_eq "$(try_agy GOOD_FELLOW_AGENT=antigravity)" agy
   assert_eq "$(try_agy GOOD_FELLOW_AGENT=)" $'claude\ncodex\nagy'
   assert_eq "$(try_agy STUB_CODEX_STATUS=0)" codex
-  assert_eq "$(wc -l < "$STUB_GH/agy-probes" | tr -d ' ')" 11
+  assert_eq "$(wc -l < "$STUB_GH/agy-probes" | tr -d ' ')" 10
 else
   printf 'runtime state tests: jq not found, skipped Antigravity checks\n' >&2
 fi

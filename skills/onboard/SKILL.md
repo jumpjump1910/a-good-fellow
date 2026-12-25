@@ -942,17 +942,30 @@ dispatch() {
 # Availability is checked for each candidate; credentials being present do not
 # prove that an agent will actually complete the job.
 agent_available() {
+  local probe_status
   case "$1" in
     claude) command -v claude >/dev/null 2>&1 &&
             { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -s "$HOME/.claude/.credentials.json" ]; } ;;
     codex)  command -v codex >/dev/null 2>&1 && [ -s "$HOME/.codex/auth.json" ] ;;
     antigravity)
+      AGY_SSH_SESSION=0
       if [ -z "${GOOD_FELLOW_ANTIGRAVITY_MODEL:-}" ]; then
         [ "${GOOD_FELLOW_AGENT:-}" != antigravity ] || log "skipping antigravity: set GOOD_FELLOW_ANTIGRAVITY_MODEL"
         return 1
       fi
-      command -v jq >/dev/null 2>&1 && command -v agy >/dev/null 2>&1 &&
-        $(timeout_cmd_for 10) agy login --status >/dev/null 2>&1 && return 0
+      if command -v jq >/dev/null 2>&1 && command -v agy >/dev/null 2>&1; then
+        probe_status=0
+        $(timeout_cmd_for 10) agy login --status >/dev/null 2>&1 || probe_status=$?
+        [ "$probe_status" -ne 0 ] || return 0
+        # agy 1.6.4 uses a separate file-backed token store when logged in over SSH.
+        # Cron strips SSH_*, so retry with SSH_CONNECTION=1 only when none are set.
+        if [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] &&
+           [ "$probe_status" -ne 124 ] && [ "$probe_status" -ne 137 ] &&
+           ( export SSH_CONNECTION=1; $(timeout_cmd_for 10) agy login --status >/dev/null 2>&1 ); then
+          AGY_SSH_SESSION=1
+          return 0
+        fi
+      fi
       log "skipping antigravity: check jq, agy and agy login --status"
       return 1 ;;
     cursor) command -v cursor-agent >/dev/null 2>&1 ;;
@@ -986,6 +999,7 @@ run_agent() {
         exec 3< "$output" 4> "$output" || exit 1
         rm -f "$output" || exit 1
         trap - EXIT
+        [ "${AGY_SSH_SESSION:-0}" != 1 ] || export SSH_CONNECTION=1
         $TIMEOUT_CMD agy "$@" --model "$GOOD_FELLOW_ANTIGRAVITY_MODEL" --print "$PROMPT" </dev/null >&4 3<&- 4>&- || cli_status=$?
         jq -er 'if (.denied_actions | length) > 0 then error("agy denied tools: \(.denied_actions); partial response: \(.response); error: \(.error)")
           elif .status == "SUCCESS" and (.response | type == "string" and test("\\S")) then .response

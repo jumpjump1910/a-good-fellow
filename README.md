@@ -239,7 +239,10 @@ GOOD_FELLOW_ANTIGRAVITY_MODEL=gemini-4-neon-medium
 This tries Codex → Antigravity → Claude → Cursor. With no preferred agent,
 Antigravity follows Codex and precedes Cursor. Set `GOOD_FELLOW_AGENT=antigravity`
 to try it first. The runner skips Antigravity if the model is unset or
-`agy login --status` fails. Remove the model setting to disable it.
+`agy login --status` fails. On headless hosts where `agy login` was run over SSH,
+the runner automatically retries `agy` with `SSH_CONNECTION=1` when cron strips
+`SSH_*` variables and the default keyring lookup fails. Remove the model setting
+to disable it.
 
 **Enabling Antigravity also enables [Turbo](https://antigravity.google/docs/learn/permissions-and-unattended-runs/)
 by default.** The runner passes `--dangerously-skip-permissions`, which disables
