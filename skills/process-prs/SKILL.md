@@ -300,9 +300,9 @@ change what CI and the feedback say. On a release PR, the conflict's own fix PR 
 the place of that push.
 
 **The head may live in a fork.** Before deep work, resolve `HEAD_REPO` as §2B does. When
-it is not `$OWNER/$REPO`, take the checkout of `$HEAD_REPO` (conventions §3), so that
-`origin`, every push, and any fix PR below mean the repository that owns the head
-branch; pushing that branch name to the target repository would leave the PR unchanged
+it differs from `$OWNER/$REPO`, use the checkout of `$HEAD_REPO` (conventions §3)
+for pushes and fix PRs targeting the head. Independent base fixes are covered
+below. Pushing the head to the target repository would leave the PR unchanged
 and could advance an unrelated branch. `pull/<N>/head` and the PR's base exist only in
 the target: fetch those two from `$TARGET_URL`, here and below.
 
@@ -314,10 +314,67 @@ For a concrete CI failure, inspect the failing job/log and its relationship to t
 diff. `gh run view --log-failed` comes back empty for older or archived runs; when it
 does, fall back to `gh api "repos/<owner>/<repo>/actions/jobs/<job-databaseId>/logs" |
 tail -200` before concluding anything — an empty log is missing evidence, never proof
-of an infrastructure failure. Fix a diff-caused failure; rerun an infrastructure/flake failure once; after the
-same infrastructure failure repeats, comment with the step/log evidence. Never invent
-a code fix when the cause is unknown. Judge every unresolved reviewer/Copilot item on
-code: fix real issues, or reply with a concrete explanation; only then resolve it.
+of an infrastructure failure. Treat a confirmed CI defect like any other bug.
+Retry a suspected transient failure once, checking prior attempts across ticks.
+If it recurs, investigate the cause. Never invent a code fix when the cause is
+unknown. If blocked, explain why with the failing step and log evidence.
+
+**Choose the destination before fixing CI.**
+
+- A shared head takes precedence, even for a defect also on the base. Follow
+  “Fixes that cannot land on the head branch” for every CI fix. For `dev → main`,
+  cut from the latest `dev` and target `dev` in `$HEAD_REPO`. Verify the defect
+  there first. If it only affects the merge, test the proposed fix against the
+  merge result too.
+- Otherwise fix regressions on the PR branch. For a confirmed independent
+  defect (including a flaky test), verify it on the latest target base and
+  ship separately with `create-pr`. Even for a fork PR, cut from and target
+  `$OWNER/$REPO` at the ledger's `baseRefName`. In a separate item worktree,
+  use `$TARGET_URL` for the base checks and fetches in `create-pr` §§1 and 4,
+  including the final sync. Push only the fix branch to a writable remote.
+  In §5 pass `--repo "$OWNER/$REPO" --base "$BASE"` and an explicit `--head`
+  (`<fork-owner>:<branch>` when publishing from a fork).
+
+**One CI fix PR per defect.** Use the following steps for both separate
+routes, including on resume. They override the shared-head search, branch
+naming and reply instructions for CI.
+
+1. Check prior links on the original PR and search PRs in all states against
+   the destination branch by test name or failing step (paginate matches).
+   Verify the cause across source PRs. Reuse a matching open fix. If the
+   failure no longer reproduces because the fix landed, cite the commit.
+2. Parallel jobs must converge on one remote branch. Use the same publication
+   repository (the destination when writable, otherwise the user's fork) and
+   `good-fellow/ci-<digest>`. Use the SHA-256 of the destination repository,
+   destination branch and fully qualified failing test (workflow path, job and
+   step for a non-test failure), one per line with a final newline. Exclude
+   source PR numbers, run IDs and SHAs. Keep local branches item-specific.
+   Use the publication remote and this remote branch for `create-pr`'s
+   published-branch check and push.
+3. Before starting and again before publishing, check the remote ref and
+   paginate exact head/base PRs in **all states**, even for a deleted ref.
+   Check why earlier PRs closed. If the proposed fix was rejected, report
+   the PR and stop even if the branch is gone. If the destination moved,
+   sync and verify the defect again.
+   - For a missing ref, start from the latest destination under the same
+     name. If the ref still points to the last merged PR's head, merge the
+     destination into that branch. In either case a confirmed recurrence
+     after a merge needs a new fix commit and a new PR.
+   - For any other existing tip, verify the diff and reuse the open PR or
+     finish opening one for a tested push missing its PR. Report unrelated
+     work with the ref and PR details. Never overwrite it or pick another
+     suffix.
+   - Test before a plain push. On a push or PR creation race or uncertain
+     result, re-read both ref and PR history before doing anything else.
+     Reuse the winner or report the blocker if it cannot be verified.
+4. Include the failing test or step, cause and source PR link in a new fix PR.
+   After verifying the fix PR, link it once from each affected PR as that
+   job handles it. This satisfies the shared-head reply below. Say it awaits
+   merge and, for an ordinary branch, explain that it needs updating after
+   the fix lands to run CI with the fix. Finalize `commented` for this link.
+
+Judge every unresolved reviewer/Copilot item on code. Fix real issues or reply
+with a concrete explanation before resolving it.
 
 Fix the class, not the reported instance. When an item reports a race, stale read, or
 check-then-act gap, name the invariant it breaks and walk every reader and writer of
@@ -412,7 +469,7 @@ A PR whose head is a shared integration branch — a release/promotion PR such a
 changes through reviewed PRs. It applies when the snapshot's `headRefName` is the
 repository default branch, `dev`, `develop`, `main`, `master`, a `release/*` branch,
 or another branch the gist names. Every fix this section would otherwise push — a
-review comment to address, a bug found while checking feedback, a diff-caused CI
+review comment to address, a bug found while checking feedback, a CI
 failure, a conflict with the base — is still made this run, not answered with "needs a
 separate PR". Only where it goes changes: a new branch from the latest head branch,
 shipped as a PR into it.
@@ -452,15 +509,15 @@ the partial fix as "Fixes larger than one tick" below describes.
 
 ### Fixes larger than one tick
 
-An own-PR fix—pushed to the head branch, or built on a separate fix branch for a shared
-integration head—may need more than one tick. Persist it like a partial review instead
-of skipping the row or restarting from nothing each tick:
+An own-PR fix, including a separate shared-head or independent base fix, may
+need more than one tick. Save progress as for a partial review.
 
 - At the 90-second checkpoint (§1), with fix work still continuable, save `reviewing`
   against the guarded snapshot. Reuse §2B Step 4's fixed payload keys: `findings` holds
   each open item's verdict and remaining plan, `tests` the checks already run and their
-  results, and `evidence` the recorded base commit (the snapshot HEAD, or the fetched
-  head-branch tip for a separate fix branch) plus the uncommitted work as
+  results, and `evidence` the recorded base commit (snapshot HEAD for a direct
+  push, fetched head-branch tip for a shared head, or fetched target base tip
+  for an independent base fix) plus the uncommitted work as
   `git diff --binary` text. If the patch would exceed the payload limit, store the plan
   without it; the next tick redoes the edits from the plan. Never commit or push
   partial work to carry progress. An unfinished conflict merge is always carried
@@ -508,11 +565,11 @@ edit/test; on mismatch clear any handoff, clean up, recapture, and restart this 
 without advancing. Handle all CI and feedback together, test, commit, and plain-push
 once—never force, rebase, or retry a stale decision. An item that spans many files or
 providers is still started now (§1) and carried across ticks as "Fixes larger than one
-tick" describes. When the head is a shared integration branch, the fix goes through the
-separate PR above instead of this push.
+tick" describes. Shared-head fixes and independent base CI fixes go through their
+separate PRs above. Keep those changes out of this push.
 
-**create-pr's base-sync step does not apply here.** That step exists because a branch
-about to become a *new* PR must not open behind its base. This branch is already the
+**Skip `create-pr`’s base sync only for direct pushes to the existing PR.**
+A *new* PR must not open behind its base. This branch is already the
 head of an open PR: rebasing it onto a newer base would rewrite published history and
 need a force-push (conventions §3 and §6), and merging the base in when nothing
 conflicts would add a merge commit to the user's PR that nobody asked for. Only a real
